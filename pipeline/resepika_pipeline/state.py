@@ -119,10 +119,11 @@ class PipelineState:
         branch: str,
         kind: str,
         now: str | None = None,
+        pr_number: int | None = None,
     ) -> None:
         timestamp = normalize_timestamp(now)
         self.mark_seen(shortcode, caption_digest, now=timestamp)
-        self.decisions[shortcode] = {
+        decision: dict[str, Any] = {
             "status": "pr_opened",
             "kind": kind,
             "captionHash": caption_digest,
@@ -130,6 +131,9 @@ class PipelineState:
             "branch": branch,
             "updatedAt": timestamp,
         }
+        if pr_number is not None:
+            decision["prNumber"] = pr_number
+        self.decisions[shortcode] = decision
 
     def mark_closed(
         self,

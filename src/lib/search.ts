@@ -64,22 +64,27 @@ export function getAvailableCategoryIds(recipes: Resepi[]): MealCategoryId[] {
   return MEAL_CATEGORY_IDS.filter((id) => present.has(id));
 }
 
+export function hasSelectedCategory(
+  recipe: Resepi,
+  selected: Set<string>,
+): boolean {
+  return recipe.categories.some((category) => selected.has(category));
+}
+
 export function filterByCategories(
   recipes: Resepi[],
-  selectedCategories: string[],
+  selectedCategories: MealCategoryId[],
 ): Resepi[] {
   if (selectedCategories.length === 0) return recipes;
 
-  const selected = new Set(selectedCategories);
-  return recipes.filter((recipe) =>
-    recipe.categories.some((category) => selected.has(category)),
-  );
+  const selected = new Set<string>(selectedCategories);
+  return recipes.filter((recipe) => hasSelectedCategory(recipe, selected));
 }
 
 export function searchRecipes(
   index: ReturnType<typeof createSearchIndex>,
   recipes: Resepi[],
-  options: { query: string; categories: string[] },
+  options: { query: string; categories: MealCategoryId[] },
 ): Resepi[] {
   const query = options.query.trim();
   const selectedCategories =
@@ -97,9 +102,7 @@ export function searchRecipes(
           filter: (result) => {
             const recipe = byId.get(String(result.id));
             return Boolean(
-              recipe?.categories.some((category) =>
-                selectedCategories.has(category),
-              ),
+              recipe && hasSelectedCategory(recipe, selectedCategories),
             );
           },
         }

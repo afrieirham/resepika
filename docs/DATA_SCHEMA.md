@@ -60,11 +60,13 @@ file and will accept labels case-insensitively, mapping them to ids.
 - `src/lib/search.ts` builds a MiniSearch index over `title` (boost 4),
   `ingredients` (2), `categories` (2) and `caption` (1), with prefix + fuzzy
   (0.2) matching and AND-combined query terms. Input is debounced by 300 ms.
-- Category filter chips are rendered only for categories present in the loaded
-  recipes, so the empty initial migration shows no empty chip row; chips appear
-  automatically once `enrich-existing`/ingestion populates categories.
-- `/[term]` static term routes still pre-render 52 pages using the same initial
-  query as before (`nasi-ayam` becomes `nasi ayam`).
+- Category filter chips are driven by categories present in the loaded recipes;
+  the "Semua" control and a subtle "Kategori belum tersedia" note render while
+  the shipped data has no categories, and category chips appear automatically
+  once `enrich-existing`/ingestion populates them.
+- `/[term]` static term routes still pre-render 49 term pages (the build
+  reports 52/52 static pages generated including index/404) using the same
+  initial query as before (`nasi-ayam` becomes `nasi ayam`).
 
 ## Pipeline/AI contract
 
@@ -87,8 +89,10 @@ Validation/repair rules:
 - Responses are extracted from plain JSON, fenced JSON or surrounding prose;
   trailing commas/smart quotes are repaired when possible; single-quoted
   dict-like output falls back to `ast.literal_eval`.
-- Invalid responses/transport failures are retried with exponential backoff and
-  a corrective repair prompt/up to `AI_MAX_ATTEMPTS`.
+- Transient HTTP failures are retried with exponential backoff up to
+  `AI_MAX_ATTEMPTS`; invalid structured responses get up to `AI_MAX_ATTEMPTS`
+  repair attempts (each layer has that cap and can therefore retry up to
+  `AI_MAX_ATTEMPTS` times).
 - `is_recipe` must be boolean-like; `confidence` is numeric and clamped to
   `0..1`; `title` is required for recipe results and whitespace-collapsed.
 - `meal_categories` are validated against `data/categories.json`: labels/case
@@ -105,8 +109,9 @@ Location: `STATE_DIR` (default `.pipeline-state/` locally;
 
 - `seen[shortcode]` — first/last seen timestamps + caption hash.
 - `decisions[shortcode]` — terminal `rejected`, `pr_opened` or `closed`
-  decisions with reason/PR/branch/caption hash. `pr_opened`/`closed` keep
-  rejected candidates and closed review PRs from reappearing on later runs.
+  decisions with reason/PR/branch/caption hash. Live runs reconcile
+  `pr_opened` decisions against GitHub PR status and mark unmerged closed PRs
+  as `closed`; both statuses keep posts from reappearing on later runs.
 - `ai_cache["<shortcode>:<sha256(caption)>"]` — cached normalized AI results.
   Enrichment uses the same cache so unchanged captions do not re-call AI;
   editing a caption changes the hash and allows re-analysis.
@@ -115,9 +120,13 @@ The pipeline never pushes to `main`: it creates a content-addressed branch
 `pipeline/<ingest|enrich>-<content digest>` via the GitHub API, commits
 `data/recipes.json` there and opens a PR against `GITHUB_BASE_BRANCH` (`main`).
 Transient GitHub API errors are retried with backoff, an existing open PR for
-the same branch is reused, a moved base branch triggers a commit rebuild, and
-a failed PR creation cleans up its just-created branch.
-The PR body table shows shortcode, thumbnail, title, AI categories
+the same branch (including collision-suffixed branches) is reused, a moved base
+branch triggers a commit rebuild, and a failed PR creation cleans up its
+just-created branch. Before serialising the proposed file, the pipeline reads
+`data/recipes.json` from the base branch and merges additions/enrichment against
+that latest snapshot, so a stale local checkout (or manual categories added on
+`main`) is never overwritten. The PR body table shows shortcode, thumbnail,
+title, AI categories
 (and ingredients for enrichment), confidence and reason. Nothing is published
 until a human deletes rejects (if any) and merges the PR. Local `data/recipes.json`
 is not modified by the pipeline run itself.

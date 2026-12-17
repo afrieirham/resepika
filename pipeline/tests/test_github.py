@@ -1,6 +1,7 @@
+import base64
 import unittest
 from unittest import mock
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from resepika_pipeline.github_pr import (
     GitHubAPIError,
@@ -20,6 +21,9 @@ class FakeGitHubAPI:
         self,
         *,
         open_prs=None,
+        open_pr_by_head=None,
+        pr_states=None,
+        file_contents=None,
         base_ref_shas=None,
         existing_refs=None,
         fail_pull_create=False,
@@ -28,6 +32,9 @@ class FakeGitHubAPI:
         self.calls = []
         self.blob_count = 0
         self.open_prs = list(open_prs or [])
+        self.open_pr_by_head = dict(open_pr_by_head or {})
+        self.pr_states = dict(pr_states or {})
+        self.file_contents = dict(file_contents or {})
         self.base_ref_shas = list(base_ref_shas or ["base-commit-sha"])
         self.refs = dict(existing_refs or {})
         self.fail_pull_create = fail_pull_create
@@ -41,7 +48,23 @@ class FakeGitHubAPI:
     def request(self, method, path, payload=None):
         self.calls.append((method, path, payload))
         if method == "GET" and "/pulls?" in path:
+            if self.open_pr_by_head:
+                query = parse_qs(urlsplit(path).query)
+                head = query.get("head", [""])[0]
+                branch = head.split(":", 1)[1] if ":" in head else head
+                return list(self.open_pr_by_head.get(branch, []))
             return list(self.open_prs)
+        if method == "GET" and "/pulls/" in path and "/pulls?" not in path:
+            number = int(path.rsplit("/", 1)[1])
+            return self.pr_states.get(number, {"state": "open", "merged": False})
+        if method == "GET" and "/contents/" in path:
+            file_path = unquote(path.split("/contents/", 1)[1].split("?", 1)[0])
+            if file_path in self.file_contents:
+                encoded = base64.b64encode(
+                    self.file_contents[file_path].encode("utf-8")
+                ).decode("ascii")
+                return {"content": encoded, "encoding": "base64"}
+            raise GitHubAPIError(404, "Not Found", path)
         if method == "GET" and "/git/ref/heads/" in path:
             branch = unquote(path.split("/git/ref/heads/", 1)[1])
             if branch == "main":
@@ -102,28 +125,46 @@ class GitHubPublisherTests(unittest.TestCase):
         self.assertEqual(result.commit_sha, "new-commit-sha")
         self.assertEqual(result.base_branch, "main")
 
-        self.assertIn("/pulls?", api.calls[0][1])
+        pull_queries = [
+            (method, path)
+            for method, path, _ in api.calls
+            if "/pulls?" in path
+        ]
+        self.assertEqual(len(pull_queries), 5)
+        self.assertTrue(all(method == "GET" for method, _ in pull_queries))
         self.assertEqual(
-            [method for method, _, _ in api.calls],
-            ["GET", "GET", "GET", "POST", "POST", "POST", "GET", "POST", "POST"],
+            [
+                (method, path)
+                for method, path, _ in api.calls
+                if "/pulls?" not in path
+            ],
+            [
+                ("GET", "/repos/owner/repo/git/ref/heads/main"),
+                ("GET", "/repos/owner/repo/git/commits/base-commit-sha"),
+                ("POST", "/repos/owner/repo/git/blobs"),
+                ("POST", "/repos/owner/repo/git/trees"),
+                ("POST", "/repos/owner/repo/git/commits"),
+                ("GET", "/repos/owner/repo/git/ref/heads/main"),
+                ("POST", "/repos/owner/repo/git/refs"),
+                ("POST", "/repos/owner/repo/pulls"),
+            ],
         )
-        self.assertEqual(api.calls[1][1], "/repos/owner/repo/git/ref/heads/main")
-        self.assertEqual(
-            api.calls[2][1], "/repos/owner/repo/git/commits/base-commit-sha"
-        )
-        self.assertEqual(api.calls[3][1], "/repos/owner/repo/git/blobs")
-        self.assertEqual(api.calls[4][1], "/repos/owner/repo/git/trees")
-        self.assertEqual(api.calls[5][1], "/repos/owner/repo/git/commits")
-        self.assertEqual(api.calls[6][1], "/repos/owner/repo/git/ref/heads/main")
-        self.assertEqual(api.calls[7][1], "/repos/owner/repo/git/refs")
-        self.assertEqual(api.calls[8][1], "/repos/owner/repo/pulls")
+
+        def payload_for(method, suffix):
+            matches = [
+                payload
+                for call_method, path, payload in api.calls
+                if call_method == method and path.endswith(suffix)
+            ]
+            self.assertEqual(len(matches), 1, (method, suffix))
+            return matches[0]
 
         self.assertEqual(
-            api.calls[3][2],
+            payload_for("POST", "/git/blobs"),
             {"content": "[]\n", "encoding": "utf-8"},
         )
         self.assertEqual(
-            api.calls[4][2],
+            payload_for("POST", "/git/trees"),
             {
                 "base_tree": "base-tree-sha",
                 "tree": [
@@ -137,7 +178,7 @@ class GitHubPublisherTests(unittest.TestCase):
             },
         )
         self.assertEqual(
-            api.calls[5][2],
+            payload_for("POST", "/git/commits"),
             {
                 "message": "feat(pipeline): add 1 candidate recipe",
                 "tree": "new-tree-sha",
@@ -145,14 +186,14 @@ class GitHubPublisherTests(unittest.TestCase):
             },
         )
         self.assertEqual(
-            api.calls[7][2],
+            payload_for("POST", "/git/refs"),
             {
                 "ref": "refs/heads/pipeline/ingest-20260101-000000-abcdef1",
                 "sha": "new-commit-sha",
             },
         )
         self.assertEqual(
-            api.calls[8][2],
+            payload_for("POST", "/pulls"),
             {
                 "title": "feat(pipeline): add 1 candidate recipe",
                 "head": "pipeline/ingest-20260101-000000-abcdef1",
@@ -310,6 +351,62 @@ class GitHubPublisherTests(unittest.TestCase):
         self.assertEqual(result.branch, branch)
         self.assertIn(branch, api.refs)
         self.assertFalse(any(method == "DELETE" for method, _, _ in api.calls))
+
+    def test_reuses_open_pr_on_collision_suffixed_branch(self):
+        head = "pipeline/ingest-20260101-000000-abcdef1"
+        api = FakeGitHubAPI(
+            existing_refs={head: "other-sha"},
+            open_pr_by_head={
+                f"{head}-2": [
+                    {
+                        "number": 99,
+                        "html_url": "https://github.com/owner/repo/pull/99",
+                        "head": {"sha": "existing-head-sha"},
+                    }
+                ]
+            },
+        )
+        publisher = ReviewPublisher(api, "owner/repo")
+        result = publisher.open_review_pr(
+            base_branch="main",
+            branch_name=head,
+            commit_message="m",
+            pr_title="t",
+            pr_body="b",
+            files={"data/recipes.json": "[]\n"},
+        )
+        self.assertEqual(result.number, 99)
+        self.assertEqual(result.branch, f"{head}-2")
+        self.assertEqual(result.commit_sha, "existing-head-sha")
+        self.assertEqual(len(api.calls), 2)
+        self.assertTrue(all("/pulls?" in path for _, path, _ in api.calls))
+
+    def test_fetch_file_content_from_base_ref(self):
+        api = FakeGitHubAPI(file_contents={"data/recipes.json": "[]\n"})
+        publisher = ReviewPublisher(api, "owner/repo")
+        self.assertEqual(
+            publisher.fetch_file_content("data/recipes.json", ref="main"), "[]\n"
+        )
+        self.assertIn(
+            "/repos/owner/repo/contents/data/recipes.json?ref=main",
+            api.calls[0][1],
+        )
+        self.assertIsNone(
+            publisher.fetch_file_content("data/missing.json", ref="main")
+        )
+
+    def test_get_pr_status_detects_closed_and_merged(self):
+        api = FakeGitHubAPI(
+            pr_states={
+                1: {"state": "open", "merged": False},
+                2: {"state": "closed", "merged": False},
+                3: {"state": "closed", "merged": True},
+            }
+        )
+        publisher = ReviewPublisher(api, "owner/repo")
+        self.assertEqual(publisher.get_pr_status(1), "open")
+        self.assertEqual(publisher.get_pr_status(2), "closed")
+        self.assertEqual(publisher.get_pr_status(3), "merged")
 
     def test_refuses_to_push_directly_to_main_or_base_branch(self):
         for branch in ("main", "master", "refs/heads/main", "base"):

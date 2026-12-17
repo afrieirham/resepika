@@ -31,11 +31,13 @@ from .instaloader_source import (
     default_fixture_path,
 )
 from .models import (
+    DataValidationError,
     Recipe,
     build_candidate_recipe,
     caption_hash as compute_caption_hash,
     load_category_definitions,
     load_recipes,
+    parse_recipes_text,
     serialize_recipes,
 )
 from .state import StateStore
@@ -104,6 +106,104 @@ def _data_path_for_pr(settings: Settings) -> str:
 def _save_live(state_store: StateStore, state: Any, dry_run: bool) -> None:
     if not dry_run:
         state_store.save(state)
+
+
+def _rejection_reason(ai_result: Any, settings: Settings) -> str | None:
+    if not ai_result.is_recipe:
+        return ai_result.reason or "AI menandakan kandungan bukan resepi"
+    if ai_result.confidence < settings.ai_min_confidence:
+        reason = (
+            f"Keyakinan AI {ai_result.confidence:.2f} di bawah ambang "
+            f"{settings.ai_min_confidence:.2f}"
+        )
+        if ai_result.reason:
+            reason = f"{reason}: {ai_result.reason}"
+        return reason
+    return None
+
+
+def _reconcile_closed_prs(
+    state: Any,
+    publisher: Any | None,
+    state_store: StateStore,
+    *,
+    dry_run: bool,
+    now_iso: str,
+    logger: logging.Logger,
+) -> None:
+    """Persist closed decisions when a previously opened review PR was closed."""
+    if dry_run or publisher is None:
+        return
+    get_status = getattr(publisher, "get_pr_status", None)
+    if not callable(get_status):
+        return
+    changed = False
+    for shortcode, decision in list(state.decisions.items()):
+        if not isinstance(decision, dict) or decision.get("status") != "pr_opened":
+            continue
+        pr_number = decision.get("prNumber")
+        if not isinstance(pr_number, int):
+            continue
+        try:
+            status = get_status(pr_number)
+        except Exception as exc:
+            logger.warning(
+                "Unable to reconcile review PR #%s for %s: %s",
+                pr_number,
+                shortcode,
+                exc,
+            )
+            continue
+        if status == "closed":
+            state.mark_closed(
+                shortcode,
+                caption_digest=decision.get("captionHash"),
+                now=now_iso,
+            )
+            changed = True
+            logger.info(
+                "Marked %s closed (review PR #%s closed without merge)",
+                shortcode,
+                pr_number,
+            )
+    if changed:
+        state_store.save(state)
+
+
+def _base_recipes_for_publish(
+    settings: Settings,
+    local_recipes: list[Recipe],
+    publisher: Any | None,
+    *,
+    dry_run: bool,
+    logger: logging.Logger,
+) -> list[Recipe]:
+    """Use the latest base-branch recipe data so stale checkouts never overwrite main.
+
+    Falls back to the local file for dry-run/injected publishers or an empty repo.
+    """
+    if dry_run or publisher is None:
+        return local_recipes
+    fetch = getattr(publisher, "fetch_file_content", None)
+    if not callable(fetch):
+        return local_recipes
+    data_path = _data_path_for_pr(settings)
+    content = fetch(data_path, ref=settings.github_base_branch)
+    if content is None:
+        return local_recipes
+    try:
+        remote_recipes = parse_recipes_text(content)
+    except DataValidationError as exc:
+        raise DataValidationError(
+            f"Remote {data_path} on {settings.github_base_branch} is invalid: {exc}"
+        ) from exc
+    logger.info(
+        "Loaded %d recipe(s) from %s/%s as review base",
+        len(remote_recipes),
+        settings.github_base_branch,
+        data_path,
+    )
+    return remote_recipes
 
 
 def _build_live_inputs(
@@ -232,6 +332,17 @@ def run_ingest(
         publisher=publisher,
         need_media=True,
     )
+    _reconcile_closed_prs(
+        state,
+        publisher,
+        state_store,
+        dry_run=dry_run,
+        now_iso=now_iso,
+        logger=logger,
+    )
+    recipes = _base_recipes_for_publish(
+        settings, recipes, publisher, dry_run=dry_run, logger=logger
+    )
 
     report = IngestReport(dry_run=dry_run)
     existing_ids = {recipe.id for recipe in recipes}
@@ -281,17 +392,7 @@ def run_ingest(
             state.put_ai(shortcode, caption, ai_result.to_dict(), now=now_iso)
             _save_live(state_store, state, dry_run)
 
-        reject_reason = None
-        if not ai_result.is_recipe:
-            reject_reason = ai_result.reason or "AI menandakan kandungan bukan resepi"
-        elif ai_result.confidence < settings.ai_min_confidence:
-            threshold_reason = (
-                f"Keyakinan AI {ai_result.confidence:.2f} di bawah ambang "
-                f"{settings.ai_min_confidence:.2f}"
-            )
-            if ai_result.reason:
-                threshold_reason = f"{threshold_reason}: {ai_result.reason}"
-            reject_reason = threshold_reason
+        reject_reason = _rejection_reason(ai_result, settings)
 
         if reject_reason:
             report.rejected.append(
@@ -415,6 +516,7 @@ def run_ingest(
                     branch=result.branch,
                     kind="ingest",
                     now=now_iso,
+                    pr_number=result.number,
                 )
             state_store.save(state)
             logger.info("Opened review PR #%s: %s", result.number, result.html_url)
@@ -449,6 +551,17 @@ def run_enrich_existing(
         media=None,
         publisher=publisher,
         need_media=False,
+    )
+    _reconcile_closed_prs(
+        state,
+        publisher,
+        state_store,
+        dry_run=dry_run,
+        now_iso=now_iso,
+        logger=logger,
+    )
+    recipes = _base_recipes_for_publish(
+        settings, recipes, publisher, dry_run=dry_run, logger=logger
     )
 
     limit_value = settings.enrich_limit if limit is None else limit
@@ -495,17 +608,7 @@ def run_enrich_existing(
             state.put_ai(recipe.id, caption, ai_result.to_dict(), now=now_iso)
             _save_live(state_store, state, dry_run)
 
-        reject_reason = None
-        if not ai_result.is_recipe:
-            reject_reason = ai_result.reason or "AI menandakan kandungan bukan resepi"
-        elif ai_result.confidence < settings.ai_min_confidence:
-            threshold_reason = (
-                f"Keyakinan AI {ai_result.confidence:.2f} di bawah ambang "
-                f"{settings.ai_min_confidence:.2f}"
-            )
-            if ai_result.reason:
-                threshold_reason = f"{threshold_reason}: {ai_result.reason}"
-            reject_reason = threshold_reason
+        reject_reason = _rejection_reason(ai_result, settings)
 
         if reject_reason:
             report.rejected.append(
@@ -629,6 +732,7 @@ def run_enrich_existing(
                     branch=result.branch,
                     kind="enrich",
                     now=now_iso,
+                    pr_number=result.number,
                 )
             state_store.save(state)
             logger.info("Opened enrichment PR #%s: %s", result.number, result.html_url)

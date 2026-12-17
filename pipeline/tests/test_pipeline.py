@@ -5,7 +5,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from resepika_pipeline.ai import AIClientError
-from resepika_pipeline.models import AiResult, caption_hash, load_recipes
+from resepika_pipeline.models import (
+    AiResult,
+    caption_hash,
+    load_recipes,
+    serialize_recipes,
+)
 from resepika_pipeline.instaloader_source import RawPost
 from resepika_pipeline.pipeline import run_enrich_existing, run_ingest
 from resepika_pipeline.state import PipelineState, StateStore
@@ -130,6 +135,87 @@ class IngestPipelineTests(unittest.TestCase):
             )
             self.assertEqual(state.decisions["PROMO1"]["status"], "rejected")
             self.assertIsNotNone(state.get_ai("NEW1", "Resepi Nasi Lemak\nBahan: beras, sambal"))
+
+    def test_reconciles_closed_review_pr_decisions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, _ = make_repo_settings(Path(tmp), [make_recipe("OLD1")])
+            state_store = StateStore(settings.state_dir)
+            state = PipelineState()
+            state.mark_pr_opened(
+                "PR1",
+                "hash1",
+                pr_url="https://github.test/owner/repo/pull/7",
+                branch="pipeline/ingest-abc1234",
+                kind="ingest",
+                now="2026-01-01T00:00:00Z",
+                pr_number=7,
+            )
+            state_store.save(state)
+            publisher = FakePublisher(pr_statuses={7: "closed"})
+            source = FakeSource([RawPost("PR1", "Resepi yang PR ditutup", image_bytes=b"img")])
+            ai = FakeAI({})
+            report = run_ingest(
+                settings,
+                source=source,
+                ai=ai,
+                media=FakeMedia(),
+                publisher=publisher,
+                state_store=state_store,
+                now=NOW,
+                logger=null_logger(),
+            )
+            self.assertEqual(publisher.pr_status_calls, [7])
+            self.assertEqual(publisher.calls, [])
+            self.assertEqual(ai.calls, [])
+            self.assertEqual(report.candidates, [])
+            self.assertIn(("state", "PR1"), report.skipped)
+            reloaded = state_store.load()
+            self.assertEqual(reloaded.decisions["PR1"]["status"], "closed")
+            self.assertTrue(reloaded.is_processed("PR1"))
+
+    def test_ingest_uses_remote_base_data_to_preserve_newer_recipes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            local_recipes = [make_recipe("OLD1", title="Old Local")]
+            settings, _ = make_repo_settings(Path(tmp), local_recipes)
+            remote_recipes = [
+                make_recipe("REMOTE1", title="Remote Newer"),
+                make_recipe("OLD1", title="Old Local"),
+            ]
+            publisher = FakePublisher(remote_content=serialize_recipes(remote_recipes))
+            source = FakeSource(
+                [
+                    RawPost("REMOTE1", "Resepi remote", image_bytes=b"img"),
+                    RawPost("NEW1", "Resepi baru", image_bytes=b"img"),
+                ]
+            )
+            ai = FakeAI(
+                {
+                    "NEW1": AiResult(
+                        True, 0.9, "ok", "Resepi Baru", ["main"], ["ayam"]
+                    )
+                }
+            )
+            report = run_ingest(
+                settings,
+                source=source,
+                ai=ai,
+                media=FakeMedia(),
+                publisher=publisher,
+                state_store=StateStore(settings.state_dir),
+                now=NOW,
+                logger=null_logger(),
+            )
+            self.assertEqual(publisher.fetch_calls, [("data/recipes.json", "main")])
+            self.assertEqual([call["shortcode"] for call in ai.calls], ["NEW1"])
+            self.assertIn(("existing", "REMOTE1"), report.skipped)
+            content = json.loads(
+                publisher.calls[0]["files"]["data/recipes.json"]
+            )
+            self.assertEqual(
+                [entry["id"] for entry in content], ["NEW1", "REMOTE1", "OLD1"]
+            )
+            self.assertEqual(content[1]["title"], "Remote Newer")
+            self.assertEqual(content[2]["title"], "Old Local")
 
     def test_seen_rejected_and_closed_posts_do_not_reappear(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -457,6 +543,64 @@ class EnrichPipelineTests(unittest.TestCase):
             self.assertFalse(state.is_processed("R3"))
             # Existing title preserved even when AI returns another title.
             self.assertEqual(report.updated_recipes[0].title, "Recipe R2")
+
+    def test_enrich_uses_remote_base_data_and_preserves_manual_overrides(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            local_recipes = [
+                make_recipe(
+                    "A1",
+                    title="Resepi A",
+                    caption="Ayam masak",
+                    categories=[],
+                    ingredients=[],
+                )
+            ]
+            settings, _ = make_repo_settings(Path(tmp), local_recipes)
+            remote_recipes = [
+                make_recipe(
+                    "A1",
+                    title="Resepi A",
+                    caption="Ayam masak",
+                    categories=["manual"],
+                    ingredients=[],
+                ),
+                make_recipe(
+                    "REMOTE1",
+                    title="Remote Newer",
+                    categories=["main"],
+                    ingredients=["beras"],
+                ),
+            ]
+            publisher = FakePublisher(remote_content=serialize_recipes(remote_recipes))
+            ai = FakeAI(
+                {
+                    "A1": AiResult(
+                        True, 0.8, "ok", "Ignored Title", ["main"], ["ayam"]
+                    )
+                }
+            )
+            report = run_enrich_existing(
+                settings,
+                dry_run=False,
+                limit=10,
+                ai=ai,
+                publisher=publisher,
+                state_store=StateStore(settings.state_dir),
+                now=NOW,
+                logger=null_logger(),
+            )
+            self.assertEqual(publisher.fetch_calls, [("data/recipes.json", "main")])
+            self.assertEqual([recipe.id for recipe in report.updated_recipes], ["A1"])
+            updated = report.updated_recipes[0]
+            self.assertEqual(updated.categories, ["manual"])
+            self.assertEqual(updated.ingredients, ["ayam"])
+            content = json.loads(
+                publisher.calls[0]["files"]["data/recipes.json"]
+            )
+            self.assertEqual([entry["id"] for entry in content], ["A1", "REMOTE1"])
+            self.assertEqual(content[0]["categories"], ["manual"])
+            self.assertEqual(content[0]["ingredients"], ["ayam"])
+            self.assertEqual(content[1]["title"], "Remote Newer")
 
     def test_enrich_dry_run_is_offline_and_writes_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:

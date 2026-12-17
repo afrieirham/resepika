@@ -92,6 +92,8 @@ incus exec resepika-pipeline -- chmod 600 /etc/resepika/pipeline.env
 
 `pipeline.env.example` documents every variable:
 
+- **Paths**: `RESEPIKA_REPO_ROOT`, optional `RESEPIKA_DATA_FILE` and
+  `RESEPIKA_CATEGORIES_FILE` overrides, and `STATE_DIR`.
 - **OpenCode Go / AI**: `AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL`
   (default `opencode-go/deepseek-v4.1-flash`), retry/confidence settings.
 - **Instagram**: `IG_PROFILE`, `IG_SESSION_FILE`, `IG_MAX_POSTS`.

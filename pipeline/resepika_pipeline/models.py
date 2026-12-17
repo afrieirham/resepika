@@ -167,22 +167,26 @@ def load_category_definitions(path: Path) -> list[dict[str, str]]:
     return definitions
 
 
-def load_recipes(path: Path) -> list[Recipe]:
+def parse_recipes_text(text: str) -> list[Recipe]:
     try:
-        raw = json.loads(Path(path).read_text(encoding="utf-8"))
-    except OSError as exc:
-        raise DataValidationError(f"Unable to read recipes file {path}: {exc}") from exc
+        raw = json.loads(text)
     except json.JSONDecodeError as exc:
-        raise DataValidationError(f"Invalid JSON in recipes file {path}: {exc}") from exc
-
+        raise DataValidationError(f"Invalid recipes JSON: {exc}") from exc
     if not isinstance(raw, list):
         raise DataValidationError("Recipes file must contain a JSON array")
-
     recipes = [Recipe.from_dict(entry) for entry in raw]
     ids = [recipe.id for recipe in recipes]
     if len(ids) != len(set(ids)):
         raise DataValidationError("Recipes file contains duplicate ids")
     return recipes
+
+
+def load_recipes(path: Path) -> list[Recipe]:
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise DataValidationError(f"Unable to read recipes file {path}: {exc}") from exc
+    return parse_recipes_text(text)
 
 
 def serialize_recipes(recipes: list[Recipe]) -> str:

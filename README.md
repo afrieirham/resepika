@@ -6,9 +6,9 @@ Koleksi resepi daripada akaun Instagram [@khairulaming](https://instagram.com/kh
 
 - 400+ resepi statik dalam [`data/recipes.json`](data/recipes.json) (dimigrasi daripada `src/data.ts` tanpa kehilangan tajuk, URL, thumbnail atau kapsyen).
 - Carian teks penuh di sisi klien menggunakan [MiniSearch](https://github.com/lucaong/minisearch) atas `title`, `caption`, `ingredients` dan `categories` — prefix + fuzzy, field boosting, input didebounce ~300ms.
-- Penapis kategori hidangan (chips multi-select + "Semua") yang dipacu oleh `data/categories.json`; kategori hanya dipaparkan apabila data resepi mempunyainya (data lama bermula kosong, jadi UI kekal kemas sehingga pipeline mengisi kategori).
+- Penapis kategori hidangan (chips multi-select + "Semua") yang dipacu oleh `data/categories.json`; "Semua" dan nota kecil "Kategori belum tersedia" dipaparkan apabila data resepi belum mempunyai kategori, dan chips kategori muncul selepas pipeline mengisi data.
 - Cuplikan kapsyen ringkas pada kad resepi; kapsyen penuh kekal dalam data dan boleh dicari.
-- Laluan penapis statik `/[term]` (cth. `/nasi-ayam`) masih dijana sebagai halaman statik (52 halaman) dengan carian MiniSearch yang sama.
+- Laluan penapis statik `/[term]` (cth. `/nasi-ayam`) masih dijana sebagai halaman statik (49 laluan term; `pnpm build` melaporkan 52/52 halaman statik termasuk index/404) dengan carian MiniSearch yang sama.
 - Susun atur senarai, affiliate Shopee dan popunder sedia ada dikekalkan.
 - Pipeline ingestion Python (`pipeline/`) dengan AI triage, upload thumbnail ke R2/S3, gerbang semakan PR GitHub dan mod dry-run offline.
 - Data kekal statik: tiada pangkalan data atau backend semasa runtime. `V2.md` disimpan sebagai spesifikasi sejarah dan **tidak** dilaksanakan.
@@ -105,13 +105,14 @@ Flow and review gate:
 2. AI triage excludes obvious non-recipes (controlled JSON with `is_recipe`, `confidence`, `reason`, `title`, `meal_categories`, `ingredients`; invalid output is repaired/retried with backoff). Rejections are saved in state so they do not reappear.
 3. Accepted posts download the image, optimize to a card-sized JPEG (Pillow), upload via boto3 to R2/S3 at `instagram/<shortcode>.jpg`, and build a candidate matching the static schema.
 4. The pipeline opens a review PR against `main` on a `pipeline/ingest-...` branch (via GitHub API; never pushes directly to `main`) with a table of shortcode/thumbnail/title/AI categories/confidence/reason. **Nothing publishes until the PR is merged**; reviewers delete rejects from `data/recipes.json` on the branch or close the PR. Opened/closed/rejected decisions persist in state so posts do not reappear.
-5. `enrich-existing` runs AI on existing recipes missing categories/ingredients, preserves non-empty manual overrides/categories, caches by shortcode + caption hash, and opens a separate review PR with an enrichment table.
+5. `enrich-existing` runs AI on existing recipes missing categories/ingredients, preserves non-empty manual overrides/categories, caches by shortcode + caption hash, and opens a separate review PR with an enrichment table. Before serialising `data/recipes.json`, both commands read the latest base-branch file from GitHub so stale checkouts never overwrite newer merged recipes/manual overrides, and live runs reconcile previously opened PRs to persist `closed` decisions.
 
 ### Configuration
 
 All runtime configuration is environment based (no secrets committed; see [`deploy/incus/pipeline.env.example`](deploy/incus/pipeline.env.example)):
 
 - `STATE_DIR` — persistent state/AI cache/session directory (default `.pipeline-state/`, gitignored).
+- Path overrides: `RESEPIKA_DATA_FILE` (default `data/recipes.json`) and `RESEPIKA_CATEGORIES_FILE` (default `data/categories.json`).
 - Instagram: `IG_PROFILE`, `IG_SESSION_FILE`, `IG_MAX_POSTS`.
 - AI (OpenCode Go, OpenAI-compatible): `AI_BASE_URL` (include `/v1`; pipeline appends `/chat/completions`), `AI_API_KEY`, `AI_MODEL` (default `opencode-go/deepseek-v4.1-flash`), `AI_MIN_RECIPE_CONFIDENCE`, retry/backoff vars.
 - Media R2/S3: `R2_ENDPOINT_URL`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, `R2_REGION`, `PUBLIC_MEDIA_URL` (`S3_*` aliases supported), `THUMBNAIL_MAX_SIZE`, `THUMBNAIL_JPEG_QUALITY`.

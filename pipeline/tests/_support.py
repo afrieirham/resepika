@@ -143,8 +143,24 @@ class FakeMedia:
 
 
 class FakePublisher:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        remote_content: str | None = None,
+        pr_statuses: dict[int, str] | None = None,
+    ) -> None:
         self.calls: list[dict[str, Any]] = []
+        self.remote_content = remote_content
+        self.pr_statuses = pr_statuses or {}
+        self.fetch_calls: list[tuple[str, str | None]] = []
+        self.pr_status_calls: list[int] = []
+
+    def fetch_file_content(self, path: str, ref: str | None = None) -> str | None:
+        self.fetch_calls.append((path, ref))
+        return self.remote_content
+
+    def get_pr_status(self, number: int) -> str:
+        self.pr_status_calls.append(number)
+        return self.pr_statuses.get(number, "open")
 
     def open_review_pr(self, **kwargs: Any) -> PullRequestResult:
         self.calls.append(kwargs)

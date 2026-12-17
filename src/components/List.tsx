@@ -96,25 +96,25 @@ function List({ resepi, term }: { term: string; resepi: Resepi[] }) {
           aria-label="Cari resepi"
           className="border-input bg-background ring-offset-background placeholder:text-muted-foreground focus-visible:ring-ring mx-auto flex h-10 w-full max-w-sm rounded-md border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
         />
-        {availableCategories.length > 0 && (
-          <div
-            className="mx-auto flex max-w-2xl flex-wrap items-center justify-center gap-2 pt-1"
-            role="group"
-            aria-label="Tapis mengikut kategori hidangan"
+        <div
+          className="mx-auto flex max-w-2xl flex-wrap items-center justify-center gap-2 pt-1"
+          role="group"
+          aria-label="Tapis mengikut kategori hidangan"
+        >
+          <button
+            type="button"
+            onClick={() => setSelectedCategories([])}
+            aria-pressed={selectedCategories.length === 0}
+            className={`rounded-full border px-3 py-1 text-xs transition-colors ${
+              selectedCategories.length === 0
+                ? "border-gray-900 bg-gray-900 text-white"
+                : "border-gray-300 bg-white text-gray-700 hover:bg-gray-100"
+            }`}
           >
-            <button
-              type="button"
-              onClick={() => setSelectedCategories([])}
-              aria-pressed={selectedCategories.length === 0}
-              className={`rounded-full border px-3 py-1 text-xs transition-colors ${
-                selectedCategories.length === 0
-                  ? "border-gray-900 bg-gray-900 text-white"
-                  : "border-gray-300 bg-white text-gray-700 hover:bg-gray-100"
-              }`}
-            >
-              Semua
-            </button>
-            {availableCategories.map((category) => {
+            Semua
+          </button>
+          {availableCategories.length > 0 ? (
+            availableCategories.map((category) => {
               const selected = selectedCategories.includes(category);
               return (
                 <button
@@ -131,9 +131,13 @@ function List({ resepi, term }: { term: string; resepi: Resepi[] }) {
                   {getCategoryLabel(category)}
                 </button>
               );
-            })}
-          </div>
-        )}
+            })
+          ) : (
+            <span className="px-1 text-xs text-gray-400">
+              Kategori belum tersedia
+            </span>
+          )}
+        </div>
         <div className="text-center">
           <a
             target="_blank"

@@ -473,6 +473,8 @@ class ReviewPublisher:
         pr_title: str,
         pr_body: str,
         files: dict[str, str],
+        rebase_files: Callable[[Callable[[str], str | None]], dict[str, str]]
+        | None = None,
     ) -> PullRequestResult:
         head = validate_review_branch(base_branch, branch_name)
         if not files:
@@ -502,10 +504,21 @@ class ReviewPublisher:
             if not base_commit_sha:
                 raise GitHubAPIError(0, "Missing base ref sha", "/git/ref")
 
+            final_files = files
+            if rebase_files is not None:
+                def read_base_file(path: str, _sha: str = base_commit_sha) -> str | None:
+                    return self.fetch_file_content(path, ref=_sha)
+
+                final_files = rebase_files(read_base_file)
+                if not isinstance(final_files, dict):
+                    raise GitHubAPIError(
+                        0, "rebase_files must return a files mapping", "/git/trees"
+                    )
+
             commit_sha = self._build_commit(
                 base_commit_sha=base_commit_sha,
                 commit_message=commit_message,
-                files=files,
+                files=final_files,
             )
 
             # Catch a concurrent merge landing while the commit was prepared;

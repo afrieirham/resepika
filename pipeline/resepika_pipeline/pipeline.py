@@ -498,6 +498,27 @@ def run_ingest(
         if dry_run:
             report.planned_content = new_content
         else:
+            def rebase_ingest(
+                read_base_file,
+                *,
+                _data_path: str = data_path,
+                _candidates: list[Recipe] = list(report.candidates),
+                _fallback_recipes: list[Recipe] = recipes,
+            ) -> dict[str, str]:
+                remote_text = read_base_file(_data_path)
+                base_recipes = (
+                    parse_recipes_text(remote_text)
+                    if remote_text is not None
+                    else _fallback_recipes
+                )
+                present_ids = {base_recipe.id for base_recipe in base_recipes}
+                additions = [
+                    candidate
+                    for candidate in _candidates
+                    if candidate.id not in present_ids
+                ]
+                return {_data_path: serialize_recipes(additions + base_recipes)}
+
             result = publisher.open_review_pr(
                 base_branch=settings.github_base_branch,
                 branch_name=branch,
@@ -505,6 +526,7 @@ def run_ingest(
                 pr_title=pr_title,
                 pr_body=pr_body,
                 files={data_path: new_content},
+                rebase_files=rebase_ingest,
             )
             report.pull_request = result
             report.branch = result.branch
@@ -714,6 +736,49 @@ def run_enrich_existing(
         if dry_run:
             report.planned_content = new_content
         else:
+            updated_by_id = {recipe.id: recipe for recipe in report.updated_recipes}
+
+            def rebase_enrich(
+                read_base_file,
+                *,
+                _data_path: str = data_path,
+                _updated_by_id: dict[str, Recipe] = updated_by_id,
+                _fallback_recipes: list[Recipe] = recipes,
+            ) -> dict[str, str]:
+                remote_text = read_base_file(_data_path)
+                base_recipes = (
+                    parse_recipes_text(remote_text)
+                    if remote_text is not None
+                    else _fallback_recipes
+                )
+                merged_recipes: list[Recipe] = []
+                for base_recipe in base_recipes:
+                    proposed = _updated_by_id.get(base_recipe.id)
+                    if proposed is None:
+                        merged_recipes.append(base_recipe)
+                        continue
+                    merged_recipes.append(
+                        replace(
+                            base_recipe,
+                            title=(
+                                base_recipe.title
+                                if base_recipe.title.strip()
+                                else proposed.title
+                            ),
+                            categories=(
+                                list(base_recipe.categories)
+                                if base_recipe.categories
+                                else list(proposed.categories)
+                            ),
+                            ingredients=(
+                                list(base_recipe.ingredients)
+                                if base_recipe.ingredients
+                                else list(proposed.ingredients)
+                            ),
+                        )
+                    )
+                return {_data_path: serialize_recipes(merged_recipes)}
+
             result = publisher.open_review_pr(
                 base_branch=settings.github_base_branch,
                 branch_name=branch,
@@ -721,6 +786,7 @@ def run_enrich_existing(
                 pr_title=pr_title,
                 pr_body=pr_body,
                 files={data_path: new_content},
+                rebase_files=rebase_enrich,
             )
             report.pull_request = result
             report.branch = result.branch

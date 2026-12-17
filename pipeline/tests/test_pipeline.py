@@ -217,6 +217,41 @@ class IngestPipelineTests(unittest.TestCase):
             self.assertEqual(content[1]["title"], "Remote Newer")
             self.assertEqual(content[2]["title"], "Old Local")
 
+    def test_ingest_rebases_against_latest_base_content_at_commit_time(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, _ = make_repo_settings(Path(tmp), [make_recipe("OLD1")])
+            concurrent = make_recipe("CONCURRENT", title="Merged During Run")
+            publisher = FakePublisher(
+                remote_content=serialize_recipes([make_recipe("OLD1")]),
+                rebase_content=serialize_recipes([concurrent, make_recipe("OLD1")]),
+            )
+            source = FakeSource([RawPost("NEW1", "Resepi baru", image_bytes=b"img")])
+            ai = FakeAI(
+                {
+                    "NEW1": AiResult(
+                        True, 0.9, "ok", "Resepi Baru", ["main"], ["ayam"]
+                    )
+                }
+            )
+            report = run_ingest(
+                settings,
+                source=source,
+                ai=ai,
+                media=FakeMedia(),
+                publisher=publisher,
+                state_store=StateStore(settings.state_dir),
+                now=NOW,
+                logger=null_logger(),
+            )
+            self.assertEqual([recipe.id for recipe in report.candidates], ["NEW1"])
+            content = json.loads(
+                publisher.calls[0]["files"]["data/recipes.json"]
+            )
+            self.assertEqual(
+                [entry["id"] for entry in content], ["NEW1", "CONCURRENT", "OLD1"]
+            )
+            self.assertEqual(content[1]["title"], "Merged During Run")
+
     def test_seen_rejected_and_closed_posts_do_not_reappear(self):
         with tempfile.TemporaryDirectory() as tmp:
             settings, _ = make_repo_settings(Path(tmp), [make_recipe("OLD1")])
@@ -601,6 +636,82 @@ class EnrichPipelineTests(unittest.TestCase):
             self.assertEqual(content[0]["categories"], ["manual"])
             self.assertEqual(content[0]["ingredients"], ["ayam"])
             self.assertEqual(content[1]["title"], "Remote Newer")
+
+    def test_enrich_rebases_preserving_concurrent_manual_overrides(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            local_recipes = [
+                make_recipe(
+                    "A1",
+                    title="Resepi A",
+                    caption="Ayam masak",
+                    categories=[],
+                    ingredients=[],
+                )
+            ]
+            settings, _ = make_repo_settings(Path(tmp), local_recipes)
+            remote_initial = serialize_recipes(
+                [
+                    make_recipe(
+                        "A1",
+                        title="Resepi A",
+                        caption="Ayam masak",
+                        categories=[],
+                        ingredients=[],
+                    ),
+                    make_recipe(
+                        "REMOTE1",
+                        title="Remote Newer",
+                        categories=["main"],
+                        ingredients=["beras"],
+                    ),
+                ]
+            )
+            concurrent_a1 = make_recipe(
+                "A1",
+                title="Resepi A",
+                caption="Ayam masak",
+                categories=["concurrent"],
+                ingredients=["manual ing"],
+            )
+            remote_rebase = serialize_recipes(
+                [
+                    concurrent_a1,
+                    make_recipe(
+                        "REMOTE1",
+                        title="Remote Newer",
+                        categories=["main"],
+                        ingredients=["beras"],
+                    ),
+                ]
+            )
+            publisher = FakePublisher(
+                remote_content=remote_initial,
+                rebase_content=remote_rebase,
+            )
+            ai = FakeAI(
+                {
+                    "A1": AiResult(
+                        True, 0.8, "ok", "Ignored Title", ["main"], ["ayam"]
+                    )
+                }
+            )
+            run_enrich_existing(
+                settings,
+                dry_run=False,
+                limit=10,
+                ai=ai,
+                publisher=publisher,
+                state_store=StateStore(settings.state_dir),
+                now=NOW,
+                logger=null_logger(),
+            )
+            content = json.loads(
+                publisher.calls[0]["files"]["data/recipes.json"]
+            )
+            by_id = {entry["id"]: entry for entry in content}
+            self.assertEqual(by_id["A1"]["categories"], ["concurrent"])
+            self.assertEqual(by_id["A1"]["ingredients"], ["manual ing"])
+            self.assertIn("REMOTE1", by_id)
 
     def test_enrich_dry_run_is_offline_and_writes_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:

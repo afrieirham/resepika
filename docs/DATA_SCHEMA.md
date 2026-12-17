@@ -124,8 +124,10 @@ the same branch (including collision-suffixed branches) is reused, a moved base
 branch triggers a commit rebuild, and a failed PR creation cleans up its
 just-created branch. Before serialising the proposed file, the pipeline reads
 `data/recipes.json` from the base branch and merges additions/enrichment against
-that latest snapshot, so a stale local checkout (or manual categories added on
-`main`) is never overwritten. The PR body table shows shortcode, thumbnail,
+that latest snapshot, then re-applies those changes against the exact base
+commit's file content while building the review commit (rebuilding if the base
+ref moves). A stale local checkout or manual categories added on `main` are
+therefore never overwritten. The PR body table shows shortcode, thumbnail,
 title, AI categories
 (and ingredients for enrichment), confidence and reason. Nothing is published
 until a human deletes rejects (if any) and merges the PR. Local `data/recipes.json`

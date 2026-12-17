@@ -395,6 +395,38 @@ class GitHubPublisherTests(unittest.TestCase):
             publisher.fetch_file_content("data/missing.json", ref="main")
         )
 
+    def test_rebase_files_callback_reads_exact_base_commit_content(self):
+        api = FakeGitHubAPI(file_contents={"data/recipes.json": "fresh\n"})
+        publisher = ReviewPublisher(api, "owner/repo")
+        seen = []
+
+        def rebase(read_base_file):
+            content = read_base_file("data/recipes.json")
+            seen.append(content)
+            return {"data/recipes.json": content + "merged\n"}
+
+        result = publisher.open_review_pr(
+            base_branch="main",
+            branch_name="pipeline/ingest-20260101-000000-abcdef1",
+            commit_message="m",
+            pr_title="t",
+            pr_body="b",
+            files={"data/recipes.json": "stale\n"},
+            rebase_files=rebase,
+        )
+        self.assertEqual(result.number, 12)
+        self.assertEqual(seen, ["fresh\n"])
+        blob_payload = [
+            payload
+            for method, path, payload in api.calls
+            if method == "POST" and path.endswith("/git/blobs")
+        ][0]
+        self.assertEqual(blob_payload["content"], "fresh\nmerged\n")
+        content_path = [
+            path for method, path, _ in api.calls if "/contents/" in path
+        ][0]
+        self.assertIn("ref=base-commit-sha", content_path)
+
     def test_get_pr_status_detects_closed_and_merged(self):
         api = FakeGitHubAPI(
             pr_states={

@@ -147,9 +147,11 @@ class FakePublisher:
         self,
         remote_content: str | None = None,
         pr_statuses: dict[int, str] | None = None,
+        rebase_content: str | None = None,
     ) -> None:
         self.calls: list[dict[str, Any]] = []
         self.remote_content = remote_content
+        self.rebase_content = rebase_content
         self.pr_statuses = pr_statuses or {}
         self.fetch_calls: list[tuple[str, str | None]] = []
         self.pr_status_calls: list[int] = []
@@ -163,6 +165,16 @@ class FakePublisher:
         return self.pr_statuses.get(number, "open")
 
     def open_review_pr(self, **kwargs: Any) -> PullRequestResult:
+        rebase_files = kwargs.pop("rebase_files", None)
+        files = kwargs.get("files")
+        if rebase_files is not None:
+            content = (
+                self.rebase_content
+                if self.rebase_content is not None
+                else self.remote_content
+            )
+            files = rebase_files(lambda path: content)
+            kwargs["files"] = files
         self.calls.append(kwargs)
         return PullRequestResult(
             number=7,

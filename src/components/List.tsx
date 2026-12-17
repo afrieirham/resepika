@@ -1,28 +1,60 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
-import { Resepi } from "@/types";
+import { Resepi, MealCategoryId } from "@/types";
 import { useRedirectPopunder } from "@/hooks/useRedirectPopunder";
+import { getCategoryLabel } from "@/lib/categories";
+import {
+  createSearchIndex,
+  getAvailableCategoryIds,
+  getCaptionSnippet,
+  searchRecipes,
+} from "@/lib/search";
+
+const SEARCH_DEBOUNCE_MS = 300;
 
 function List({ resepi, term }: { term: string; resepi: Resepi[] }) {
-  const [filtered, setFiltered] = useState(resepi);
   const [searchTerm, setSearchTerm] = useState(term);
-  const [loading, setLoading] = useState(false);
+  const [debouncedTerm, setDebouncedTerm] = useState(term);
+  const [selectedCategories, setSelectedCategories] = useState<
+    MealCategoryId[]
+  >([]);
 
   const { onOpenPopunder } = useRedirectPopunder();
 
+  const searchIndex = useMemo(() => createSearchIndex(resepi), [resepi]);
+  const availableCategories = useMemo(
+    () => getAvailableCategoryIds(resepi),
+    [resepi],
+  );
+
+  const loading = searchTerm !== debouncedTerm;
+
   useEffect(() => {
-    const filtered = resepi.filter((item) => {
-      const currentRecipe = item.title.toLowerCase();
-      return currentRecipe.includes(searchTerm);
-    });
+    if (searchTerm === debouncedTerm) return;
 
     const timeout = setTimeout(() => {
-      setFiltered(filtered);
-      setLoading(false);
-    }, 500);
+      setDebouncedTerm(searchTerm);
+    }, SEARCH_DEBOUNCE_MS);
 
     return () => clearTimeout(timeout);
-  }, [searchTerm, resepi]);
+  }, [searchTerm, debouncedTerm]);
+
+  const filtered = useMemo(
+    () =>
+      searchRecipes(searchIndex, resepi, {
+        query: debouncedTerm,
+        categories: selectedCategories,
+      }),
+    [searchIndex, resepi, debouncedTerm, selectedCategories],
+  );
+
+  const toggleCategory = (category: MealCategoryId) => {
+    setSelectedCategories((current) =>
+      current.includes(category)
+        ? current.filter((item) => item !== category)
+        : [...current, category],
+    );
+  };
 
   const affiliates = [
     {
@@ -59,11 +91,49 @@ function List({ resepi, term }: { term: string; resepi: Resepi[] }) {
           value={searchTerm}
           onChange={(e) => {
             setSearchTerm(e.target.value.toLocaleLowerCase());
-            setLoading(true);
           }}
           placeholder="Cari resepi..."
-          className="border-input bg-background ring-offset-background placeholder:text-muted-foreground focus-visible:ring-ring mx-auto flex h-10 w-full max-w-sm rounded-md border px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+          aria-label="Cari resepi"
+          className="border-input bg-background ring-offset-background placeholder:text-muted-foreground focus-visible:ring-ring mx-auto flex h-10 w-full max-w-sm rounded-md border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
         />
+        {availableCategories.length > 0 && (
+          <div
+            className="mx-auto flex max-w-2xl flex-wrap items-center justify-center gap-2 pt-1"
+            role="group"
+            aria-label="Tapis mengikut kategori hidangan"
+          >
+            <button
+              type="button"
+              onClick={() => setSelectedCategories([])}
+              aria-pressed={selectedCategories.length === 0}
+              className={`rounded-full border px-3 py-1 text-xs transition-colors ${
+                selectedCategories.length === 0
+                  ? "border-gray-900 bg-gray-900 text-white"
+                  : "border-gray-300 bg-white text-gray-700 hover:bg-gray-100"
+              }`}
+            >
+              Semua
+            </button>
+            {availableCategories.map((category) => {
+              const selected = selectedCategories.includes(category);
+              return (
+                <button
+                  key={category}
+                  type="button"
+                  onClick={() => toggleCategory(category)}
+                  aria-pressed={selected}
+                  className={`rounded-full border px-3 py-1 text-xs transition-colors ${
+                    selected
+                      ? "border-gray-900 bg-gray-900 text-white"
+                      : "border-gray-300 bg-white text-gray-700 hover:bg-gray-100"
+                  }`}
+                >
+                  {getCategoryLabel(category)}
+                </button>
+              );
+            })}
+          </div>
+        )}
         <div className="text-center">
           <a
             target="_blank"
@@ -111,7 +181,7 @@ function List({ resepi, term }: { term: string; resepi: Resepi[] }) {
       >
         {filtered.map((resepi) => (
           <a
-            key={resepi.postUrl}
+            key={resepi.id}
             href={resepi.postUrl}
             target="_blank"
             onClick={() => {
@@ -126,6 +196,11 @@ function List({ resepi, term }: { term: string; resepi: Resepi[] }) {
               className="aspect-square max-h-[200px] rounded-md object-cover"
             />
             <p className="text-sm font-medium text-gray-900">{resepi.title}</p>
+            {resepi.caption.trim() && (
+              <p className="line-clamp-2 text-xs text-gray-500">
+                {getCaptionSnippet(resepi.caption)}
+              </p>
+            )}
           </a>
         ))}
       </div>

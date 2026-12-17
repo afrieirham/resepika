@@ -1,4 +1,6 @@
-export const resepi = [
+import type { Resepi } from "./types";
+
+export const resepi: Resepi[] = [
   {
     title: "Kopi Kampung Tarik, Air Sirap Kenduri Balang, Air Buah Sparkling",
     postUrl: "https://www.instagram.com/p/DQs-8VdExBg/",
@@ -1245,8 +1247,9 @@ export const resepi = [
   {
     title: "Puasa Day 7 - Cendawan Salted Egg",
     postUrl: "https://instagram.com/p/CcHfO9mgl_j",
-    thumbnail:
+    thumbnailUrl:
       "https://storage.resepika.com/puasa-day-7-cendawan-salted-egg.jpg",
+    caption: "",
   },
   {
     title: "Puasa Day 6 - Kerang Rebus Cicah Sos Thai 🔥",
@@ -1309,8 +1312,9 @@ export const resepi = [
   {
     title: "Berbuka Day 2 - Keli Goreng Balado",
     postUrl: "https://instagram.com/p/Cb6mbyKg-q4",
-    thumbnail:
+    thumbnailUrl:
       "https://storage.resepika.com/berbuka-day-2-keli-goreng-balado.jpg",
+    caption: "",
   },
   {
     title: "Sahur Day 2 - Spicy Tuna Melt",
@@ -1495,13 +1499,15 @@ export const resepi = [
   {
     title: "Puasa Hari 25: Roti Jala & Kari Ayam",
     postUrl: "https://www.instagram.com/p/COjyzEmAIfv/",
-    thumbnail:
+    thumbnailUrl:
       "https://storage.resepika.com/puasa-hari-25-roti-jala-and-kari-ayam.jpg",
+    caption: "",
   },
   {
     title: "Puasa Hari 22 - Cadbury Tart 🍫",
     postUrl: "https://www.instagram.com/p/COcUoxEgCTE/",
-    thumbnail: "https://storage.resepika.com/puasa-hari-22-cadbury-tart.jpg",
+    thumbnailUrl: "https://storage.resepika.com/puasa-hari-22-cadbury-tart.jpg",
+    caption: "",
   },
   {
     title: "Puasa Hari Ke 21 : Mozzarella Sticks",
@@ -1809,7 +1815,8 @@ export const resepi = [
   {
     title: "Daging Harimau Menangis",
     postUrl: "https://www.instagram.com/p/CDNoE63lxSV/",
-    thumbnail: "https://storage.resepika.com/daging-harimau-menangis.jpeg",
+    thumbnailUrl: "https://storage.resepika.com/daging-harimau-menangis.jpeg",
+    caption: "",
   },
   {
     title: "Fried Chicken Burger",

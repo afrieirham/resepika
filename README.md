@@ -2,13 +2,26 @@
 
 Koleksi resepi daripada akaun Instagram [@khairulaming](https://instagram.com/khairulaming), dipaparkan dalam laman statik yang pantas.
 
+## Features
+
+- 400+ resepi statik dalam [`data/recipes.json`](data/recipes.json) (dimigrasi daripada `src/data.ts` tanpa kehilangan tajuk, URL, thumbnail atau kapsyen).
+- Carian teks penuh di sisi klien menggunakan [MiniSearch](https://github.com/lucaong/minisearch) atas `title`, `caption`, `ingredients` dan `categories` — prefix + fuzzy, field boosting, input didebounce ~300ms.
+- Penapis kategori hidangan dan chips "Semua" **belum dipaparkan di UI buat masa ini** (ditangguhkan sehingga kerja frontend seterusnya); model data `categories`, `data/categories.json`, helper carian/penapis dan sokongan pipeline dikekalkan untuk kegunaan kemudian.
+- Cuplikan kapsyen pada kad resepi juga **tidak dipaparkan buat masa ini**; kapsyen penuh kekal dalam data dan masih diindeks oleh carian MiniSearch. Kad resepi kekal seperti susun atur asal `main`.
+- Laluan penapis statik `/[term]` (cth. `/nasi-ayam`) masih dijana sebagai halaman statik (49 laluan term; `pnpm build` melaporkan 52/52 halaman statik termasuk index/404) dengan carian MiniSearch yang sama.
+- Susun atur senarai, affiliate Shopee dan popunder sedia ada dikekalkan.
+- Pipeline ingestion Python (`pipeline/`) dengan AI triage, upload thumbnail ke R2/S3, gerbang semakan PR GitHub dan mod dry-run offline.
+- Data kekal statik: tiada pangkalan data atau backend semasa runtime. `V2.md` disimpan sebagai spesifikasi sejarah dan **tidak** dilaksanakan.
+
 ## Tech Stack
 
 - [Next.js 16](https://nextjs.org/) (Pages Router, static export)
 - [React 19](https://react.dev/)
 - [TypeScript 6](https://www.typescriptlang.org/)
 - [Tailwind CSS 4](https://tailwindcss.com/)
+- [MiniSearch 7](https://github.com/lucaong/minisearch)
 - ESLint 10 with `eslint-config-next`
+- Python 3.11+ pipeline: Instaloader, boto3, Pillow (stdlib `unittest` for tests)
 
 ## Requirements
 
@@ -43,6 +56,83 @@ pnpm format      # format files with Prettier
 ```
 
 The app is configured with `output: "export"` in `next.config.mjs`, so `pnpm build` writes the deployable static site to `out/`.
+
+## Data and search
+
+- [`data/recipes.json`](data/recipes.json) holds the static recipe collection. Each recipe keeps the original `title`, `postUrl`, `thumbnailUrl`, `caption`, plus `id` (derived from the Instagram shortcode, deterministic fallback for non-Instagram URLs), `createdAt` (`null` when unknown for legacy rows), `categories` and `ingredients`.
+- [`data/categories.json`](data/categories.json) defines the controlled meal-category ids/labels (`breakfast`, `main`, `side`, `snack`, `dessert`, `drink`) shared by the TypeScript UI (`src/lib/categories.ts`) and Python pipeline validation.
+- [`src/data.ts`](src/data.ts) is a typed adapter re-exporting `data/recipes.json`; [`src/types.ts`](src/types.ts) contains `Resepi`/`Recipe` and `MealCategoryId`.
+- Full schema, search rules and AI validation contract: [`docs/DATA_SCHEMA.md`](docs/DATA_SCHEMA.md).
+
+## Ingestion pipeline
+
+Python package in [`pipeline/`](pipeline/) (`resepika_pipeline`, CLI `resepika-pipeline`). It keeps the site static by never publishing directly: every run that finds accepted candidates updates `data/recipes.json` on a review branch and opens a PR for human review.
+
+Architecture (modular files under `pipeline/resepika_pipeline/`):
+
+| Module                   | Role                                                                                                                                                    |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `config.py`              | Environment-driven settings (`STATE_DIR`, Instagram, AI, R2/S3, GitHub, thumbnail limits)                                                               |
+| `instaloader_source.py`  | Instaloader feed source + offline JSON fixture source                                                                                                   |
+| `ai.py`                  | OpenCode Go/OpenAI-compatible chat-completions client, JSON extraction/repair, controlled-category validation, retry/backoff; offline dry-run heuristic |
+| `storage.py`             | Pillow resize/JPEG optimization + boto3 R2/S3 upload with deterministic key `instagram/<shortcode>.jpg` and `PUBLIC_MEDIA_URL`                          |
+| `models.py`              | `Recipe`/`AiResult` schema, recipe id derivation, load/serialize JSON, category defs                                                                    |
+| `state.py`               | Persistent `STATE_DIR/state.json` for seen/rejected/closed/pr_opened decisions + AI cache keyed by shortcode+caption hash                               |
+| `github_pr.py`           | GitHub API publisher (blob/tree/commit/ref/PR), PR table body builders, branch guard that refuses pushing to `main`                                     |
+| `pipeline.py` + `cli.py` | `ingest`, `enrich-existing`, `dry-run` orchestration and CLI                                                                                            |
+
+### Commands
+
+```bash
+cd pipeline
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/pip install -e .
+
+# Offline preview (no network, uploads, PR, data or state writes):
+.venv/bin/resepika-pipeline dry-run
+.venv/bin/resepika-pipeline ingest --dry-run --fixture fixtures/sample_posts.json
+.venv/bin/resepika-pipeline enrich-existing --dry-run --limit 5
+
+# Live runs (need env vars documented below):
+.venv/bin/resepika-pipeline ingest
+.venv/bin/resepika-pipeline enrich-existing --limit 25
+```
+
+Flow and review gate:
+
+1. `ingest` reads new posts via Instaloader (`IG_PROFILE`, `IG_SESSION_FILE`, state on `STATE_DIR`), skips videos, empty captions, existing recipe ids and shortcodes already seen/rejected/closed in state.
+2. AI triage excludes obvious non-recipes (controlled JSON with `is_recipe`, `confidence`, `reason`, `title`, `meal_categories`, `ingredients`; invalid output is repaired/retried with backoff). Rejections are saved in state so they do not reappear.
+3. Accepted posts download the image, optimize to a card-sized JPEG (Pillow), upload via boto3 to R2/S3 at `instagram/<shortcode>.jpg`, and build a candidate matching the static schema.
+4. The pipeline opens a review PR against `main` on a `pipeline/ingest-...` branch (via GitHub API; never pushes directly to `main`) with a table of shortcode/thumbnail/title/AI categories/confidence/reason. **Nothing publishes until the PR is merged**; reviewers delete rejects from `data/recipes.json` on the branch or close the PR. Opened/closed/rejected decisions persist in state so posts do not reappear.
+5. `enrich-existing` runs AI on existing recipes missing categories/ingredients, preserves non-empty manual overrides/categories, caches by shortcode + caption hash, and opens a separate review PR with an enrichment table. Before serialising `data/recipes.json`, both commands read the latest base-branch file from GitHub (and re-apply the changes against the exact base commit while building the review commit) so stale checkouts never overwrite newer merged recipes/manual overrides; live runs reconcile previously opened PRs to persist `closed` decisions.
+
+### Configuration
+
+All runtime configuration is environment based (no secrets committed; see [`deploy/incus/pipeline.env.example`](deploy/incus/pipeline.env.example)):
+
+- `STATE_DIR` — persistent state/AI cache/session directory (default `.pipeline-state/`, gitignored).
+- Path overrides: `RESEPIKA_DATA_FILE` (default `data/recipes.json`) and `RESEPIKA_CATEGORIES_FILE` (default `data/categories.json`).
+- Instagram: `IG_PROFILE`, `IG_SESSION_FILE`, `IG_MAX_POSTS`.
+- AI (OpenCode Go, OpenAI-compatible): `AI_BASE_URL` (include `/v1`; pipeline appends `/chat/completions`), `AI_API_KEY`, `AI_MODEL` (default `opencode-go/deepseek-v4.1-flash`), `AI_MIN_RECIPE_CONFIDENCE`, retry/backoff vars.
+- Media R2/S3: `R2_ENDPOINT_URL`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, `R2_REGION`, `PUBLIC_MEDIA_URL` (`S3_*` aliases supported), `THUMBNAIL_MAX_SIZE`, `THUMBNAIL_JPEG_QUALITY`.
+- GitHub: `GITHUB_TOKEN` (Contents + Pull requests read/write), `GITHUB_REPOSITORY`, `GITHUB_BASE_BRANCH=main`, `GITHUB_REVIEW_BRANCH_PREFIX=pipeline`, `GITHUB_MAX_ATTEMPTS`, `GITHUB_BACKOFF_BASE_SECONDS`.
+- `ENRICH_LIMIT` — default enrichment batch size (25; `--limit 0` = all).
+
+### Pipeline tests
+
+Tests use Python `unittest` with mocked Instaloader/AI/R2/GitHub (no real network calls):
+
+```bash
+cd pipeline
+.venv/bin/python -m unittest discover -s tests -v
+# or from the repo root:
+PYTHONPATH=pipeline pipeline/.venv/bin/python -m unittest discover -s pipeline/tests -v
+```
+
+### Incus deployment
+
+See [`deploy/incus/README.md`](deploy/incus/README.md) for the Debian/Ubuntu Incus container runbook: persistent state volume mounted at `/var/lib/resepika-pipeline`, systemd oneshot service + timer (`Persistent=true`), `pipeline.env` permissions (`chmod 600`), Instaloader session creation, R2/GitHub/OpenCode Go env vars, manual run/enrich commands, logs and the PR review workflow.
 
 ## Optional Environment Variables
 

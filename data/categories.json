@@ -1,0 +1,8 @@
+[
+  { "id": "breakfast", "label": "Sarapan" },
+  { "id": "main", "label": "Hidangan Utama" },
+  { "id": "side", "label": "Lauk Sampingan" },
+  { "id": "snack", "label": "Snek" },
+  { "id": "dessert", "label": "Pencuci Mulut" },
+  { "id": "drink", "label": "Minuman" }
+]

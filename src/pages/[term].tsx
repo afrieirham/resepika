@@ -101,7 +101,7 @@ function Term() {
         path="/"
         ogPath="/og.png"
       />
-      <List term={cleanTerm} resepi={resepi} />
+      <List key={cleanTerm} term={cleanTerm} resepi={resepi} />
     </div>
   );
 }

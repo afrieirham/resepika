@@ -1,0 +1,17 @@
+[Unit]
+Description=Resepika Instagram ingestion pipeline (review PR gate)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=resepika
+Group=resepika
+WorkingDirectory=/opt/resepika
+EnvironmentFile=/etc/resepika/pipeline.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/resepika/pipeline/.venv/bin/resepika-pipeline ingest
+TimeoutStartSec=900
+NoNewPrivileges=true
+PrivateTmp=true
+SyslogIdentifier=resepika-pipeline

@@ -1,0 +1,138 @@
+# Resepika data schema
+
+The static site ships its recipe data in [`data/recipes.json`](../data/recipes.json)
+(400 migrations from the original `src/data.ts` collection). There is no
+database or runtime backend: Next.js imports the JSON at build time via
+[`src/data.ts`](../src/data.ts) and exports a static site. `V2.md` is kept only
+as a historical spec and is not implemented.
+
+## Recipe object
+
+```json
+{
+  "id": "DQs-8VdExBg",
+  "title": "Kopi Kampung Tarik, Air Sirap Kenduri Balang, Air Buah Sparkling",
+  "postUrl": "https://www.instagram.com/p/DQs-8VdExBg/",
+  "thumbnailUrl": "https://storage.resepika.com/...jpg",
+  "caption": "Musim kahwin akan tiba...",
+  "createdAt": null,
+  "categories": [],
+  "ingredients": []
+}
+```
+
+| Field          | Type           | Required | Notes                                                                                                                                                                                         |
+| -------------- | -------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`           | string         | yes      | Stable id. Instagram shortcode parsed from `postUrl` (`/p/`, `/reel/`, `/reels/`, `/tv/`, including `/<username>/p/<shortcode>/` URLs); otherwise deterministic `url-<sha256(postUrl)[:12]>`. |
+| `title`        | string         | yes      | Display title (manual/editorial for existing recipes; AI-generated for new candidates).                                                                                                       |
+| `postUrl`      | string         | yes      | Original Instagram post URL.                                                                                                                                                                  |
+| `thumbnailUrl` | string         | yes      | Static card image URL. Existing recipes use `storage.resepika.com`; pipeline uploads deterministic `instagram/<shortcode>.jpg` key below `PUBLIC_MEDIA_URL`.                                  |
+| `caption`      | string         | yes      | Full Instagram caption. May be empty for legacy entries; captions are kept intact and indexed for search.                                                                                     |
+| `createdAt`    | string \| null | no       | ISO-8601 UTC timestamp when known (new pipeline candidates from Instaloader `date_utc`); `null` for existing migrated recipes where the date is unknown.                                      |
+| `categories`   | string[]       | yes      | Zero or more controlled meal-category ids from `data/categories.json` (see below). Empty for the initial 400 migrated recipes until enrichment runs.                                          |
+| `ingredients`  | string[]       | yes      | Ingredient strings (deduplicated, trimmed). Empty for existing migrated recipes until enrichment runs.                                                                                        |
+
+`src/types.ts` defines the matching `Resepi` / `Recipe` TypeScript types and
+`MealCategoryId`. The app treats unknown category ids gracefully, while the
+pipeline drops ids outside the controlled list.
+
+## Meal categories (shared by TS and Python)
+
+[`data/categories.json`](../data/categories.json) is the single shared source
+for category ids and labels. It is imported by `src/lib/categories.ts` and
+`src/lib/search.ts` for search/filter helpers (category filter UI is
+intentionally hidden for now pending later frontend work) and loaded by the
+Python pipeline to validate AI output.
+
+| Id          | Label          | Typical use                                              |
+| ----------- | -------------- | -------------------------------------------------------- |
+| `breakfast` | Sarapan        | Breakfast dishes                                         |
+| `main`      | Hidangan Utama | Main courses (rice, noodles, chicken, meat, fish, soups) |
+| `side`      | Lauk Sampingan | Side dishes, sambal, vegetables, kerabu                  |
+| `snack`     | Snek           | Snacks, fritters, crackers                               |
+| `dessert`   | Pencuci Mulut  | Cakes, kuih, puddings, sweet desserts                    |
+| `drink`     | Minuman        | Drinks, coffee, tea, juices                              |
+
+To add a category, update `data/categories.json` (id + label), this document
+and the TypeScript union in `src/types.ts`. The pipeline reads ids from the JSON
+file and will accept labels case-insensitively, mapping them to ids.
+
+## Search and filter behaviour
+
+- `src/lib/search.ts` builds a MiniSearch index over `title` (boost 4),
+  `ingredients` (2), `categories` (2) and `caption` (1), with prefix + fuzzy
+  (0.2) matching and AND-combined query terms. Input is debounced by 300 ms.
+- Category filter helpers remain in `src/lib/search.ts` (`getAvailableCategoryIds`,
+  `filterByCategories`, `hasSelectedCategory`) and category data stays indexed,
+  but category pills/chips and caption snippets are intentionally hidden from
+  `List.tsx` for now (deferred frontend work); the page keeps the original
+  `main` card/list layout while search continues to cover caption, ingredients
+  and categories.
+- `/[term]` static term routes still pre-render 49 term pages (the build
+  reports 52/52 static pages generated including index/404) using the same
+  initial query as before (`nasi-ayam` becomes `nasi ayam`).
+
+## Pipeline/AI contract
+
+`pipeline/resepika_pipeline/ai.py` requests one JSON object from the OpenAI-
+compatible chat completions endpoint:
+
+```json
+{
+  "is_recipe": true,
+  "confidence": 0.94,
+  "reason": "Short explanation",
+  "title": "Concise recipe title (required when is_recipe=true)",
+  "meal_categories": ["main", "side"],
+  "ingredients": ["1 ekor ayam", "2 cawan beras"]
+}
+```
+
+Validation/repair rules:
+
+- Responses are extracted from plain JSON, fenced JSON or surrounding prose;
+  trailing commas/smart quotes are repaired when possible; single-quoted
+  dict-like output falls back to `ast.literal_eval`.
+- Transient HTTP failures are retried with exponential backoff up to
+  `AI_MAX_ATTEMPTS`; invalid structured responses get up to `AI_MAX_ATTEMPTS`
+  repair attempts (each layer has that cap and can therefore retry up to
+  `AI_MAX_ATTEMPTS` times).
+- `is_recipe` must be boolean-like; `confidence` is numeric and clamped to
+  `0..1`; `title` is required for recipe results and whitespace-collapsed.
+- `meal_categories` are validated against `data/categories.json`: labels/case
+  are normalized, duplicates removed, unknown ids dropped.
+- `ingredients` are normalized (bullet prefixes removed, whitespace collapsed,
+  deduped case-insensitively).
+- Posts are rejected if `is_recipe` is false or `confidence` is below
+  `AI_MIN_RECIPE_CONFIDENCE` (default `0.5`).
+
+## Pipeline state and review gate
+
+Location: `STATE_DIR` (default `.pipeline-state/` locally;
+`/var/lib/resepika-pipeline` on Incus with a persistent volume). `state.json`:
+
+- `seen[shortcode]` — first/last seen timestamps + caption hash.
+- `decisions[shortcode]` — terminal `rejected`, `pr_opened` or `closed`
+  decisions with reason/PR/branch/caption hash. Live runs reconcile
+  `pr_opened` decisions against GitHub PR status and mark unmerged closed PRs
+  as `closed`; both statuses keep posts from reappearing on later runs.
+- `ai_cache["<shortcode>:<sha256(caption)>"]` — cached normalized AI results.
+  Enrichment uses the same cache so unchanged captions do not re-call AI;
+  editing a caption changes the hash and allows re-analysis.
+
+The pipeline never pushes to `main`: it creates a content-addressed branch
+`pipeline/<ingest|enrich>-<content digest>` via the GitHub API, commits
+`data/recipes.json` there and opens a PR against `GITHUB_BASE_BRANCH` (`main`).
+Transient GitHub API errors are retried with backoff, an existing open PR for
+the same branch (including collision-suffixed branches) is reused, a moved base
+branch triggers a commit rebuild, and a failed PR creation cleans up its
+just-created branch. Before serialising the proposed file, the pipeline reads
+`data/recipes.json` from the base branch and merges additions/enrichment against
+that latest snapshot, then re-applies those changes against the exact base
+commit's file content while building the review commit (rebuilding if the base
+ref moves). A stale local checkout or manual categories added on `main` are
+therefore never overwritten. The PR body table shows shortcode, thumbnail,
+title, AI categories
+(and ingredients for enrichment), confidence and reason. Nothing is published
+until a human deletes rejects (if any) and merges the PR. Local `data/recipes.json`
+is not modified by the pipeline run itself.

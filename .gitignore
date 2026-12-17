@@ -35,3 +35,12 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# python pipeline
+.pipeline-state/
+pipeline/.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+

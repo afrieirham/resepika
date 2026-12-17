@@ -23,6 +23,8 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(settings.github_repository, "afrieirham/resepika")
             self.assertEqual(settings.github_base_branch, "main")
             self.assertEqual(settings.github_review_branch_prefix, "pipeline")
+            self.assertEqual(settings.github_max_attempts, 3)
+            self.assertEqual(settings.github_backoff_base, 0.5)
             self.assertEqual(settings.enrich_limit, 25)
 
     def test_env_overrides_and_s3_aliases(self):
@@ -52,6 +54,8 @@ class ConfigTests(unittest.TestCase):
                 "GITHUB_REPOSITORY": "owner/repo",
                 "GITHUB_BASE_BRANCH": "main",
                 "GITHUB_REVIEW_BRANCH_PREFIX": "review",
+                "GITHUB_MAX_ATTEMPTS": "4",
+                "GITHUB_BACKOFF_BASE_SECONDS": "0.25",
                 "ENRICH_LIMIT": "10",
             }
             settings = Settings.from_env(env=env, repo_root=root)
@@ -74,6 +78,8 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(settings.github_token, "ghp_test")
             self.assertEqual(settings.github_repository, "owner/repo")
             self.assertEqual(settings.github_review_branch_prefix, "review")
+            self.assertEqual(settings.github_max_attempts, 4)
+            self.assertEqual(settings.github_backoff_base, 0.25)
             self.assertEqual(settings.enrich_limit, 10)
             settings.require_live_config()
 

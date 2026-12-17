@@ -112,8 +112,11 @@ Location: `STATE_DIR` (default `.pipeline-state/` locally;
   editing a caption changes the hash and allows re-analysis.
 
 The pipeline never pushes to `main`: it creates a content-addressed branch
-`pipeline/<ingest|enrich>-<UTC timestamp>-<digest>` via the GitHub API, commits
+`pipeline/<ingest|enrich>-<content digest>` via the GitHub API, commits
 `data/recipes.json` there and opens a PR against `GITHUB_BASE_BRANCH` (`main`).
+Transient GitHub API errors are retried with backoff, an existing open PR for
+the same branch is reused, a moved base branch triggers a commit rebuild, and
+a failed PR creation cleans up its just-created branch.
 The PR body table shows shortcode, thumbnail, title, AI categories
 (and ingredients for enrichment), confidence and reason. Nothing is published
 until a human deletes rejects (if any) and merges the PR. Local `data/recipes.json`

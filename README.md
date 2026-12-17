@@ -115,7 +115,7 @@ All runtime configuration is environment based (no secrets committed; see [`depl
 - Instagram: `IG_PROFILE`, `IG_SESSION_FILE`, `IG_MAX_POSTS`.
 - AI (OpenCode Go, OpenAI-compatible): `AI_BASE_URL` (include `/v1`; pipeline appends `/chat/completions`), `AI_API_KEY`, `AI_MODEL` (default `opencode-go/deepseek-v4.1-flash`), `AI_MIN_RECIPE_CONFIDENCE`, retry/backoff vars.
 - Media R2/S3: `R2_ENDPOINT_URL`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, `R2_REGION`, `PUBLIC_MEDIA_URL` (`S3_*` aliases supported), `THUMBNAIL_MAX_SIZE`, `THUMBNAIL_JPEG_QUALITY`.
-- GitHub: `GITHUB_TOKEN` (Contents + Pull requests read/write), `GITHUB_REPOSITORY`, `GITHUB_BASE_BRANCH=main`, `GITHUB_REVIEW_BRANCH_PREFIX=pipeline`.
+- GitHub: `GITHUB_TOKEN` (Contents + Pull requests read/write), `GITHUB_REPOSITORY`, `GITHUB_BASE_BRANCH=main`, `GITHUB_REVIEW_BRANCH_PREFIX=pipeline`, `GITHUB_MAX_ATTEMPTS`, `GITHUB_BACKOFF_BASE_SECONDS`.
 - `ENRICH_LIMIT` — default enrichment batch size (25; `--limit 0` = all).
 
 ### Pipeline tests

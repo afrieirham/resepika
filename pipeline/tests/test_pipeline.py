@@ -114,7 +114,7 @@ class IngestPipelineTests(unittest.TestCase):
             self.assertIsNotNone(report.pull_request)
             self.assertEqual(report.pull_request.html_url, "https://github.test/owner/repo/pull/7")
             self.assertEqual(report.pr_title, "feat(pipeline): add 1 candidate recipe(s)")
-            self.assertTrue(report.branch.startswith("pipeline/ingest-20260102-030405-"))
+            self.assertRegex(report.branch, r"^pipeline/ingest-[0-9a-f]{7}$")
 
             # Nothing is published until merge: local main data file is untouched.
             self.assertEqual([recipe.id for recipe in load_recipes(settings.data_file)], ["OLD1"])
@@ -214,7 +214,7 @@ class IngestPipelineTests(unittest.TestCase):
             self.assertIn("SAMPLE001", report.pr_body)
             self.assertIn("94%", report.pr_body)
             self.assertIn("main", report.pr_body)
-            self.assertTrue(report.branch.startswith("pipeline/ingest-20260102"))
+            self.assertRegex(report.branch, r"^pipeline/ingest-[0-9a-f]{7}$")
             planned = json.loads(report.planned_content)
             self.assertEqual([entry["id"] for entry in planned], ["SAMPLE001", "DQs-8VdExBg"])
             self.assertEqual(planned[0]["thumbnailUrl"], "https://media.test/instagram/SAMPLE001.jpg")

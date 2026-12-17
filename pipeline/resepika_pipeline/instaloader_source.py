@@ -152,9 +152,7 @@ class InstaloaderSource:
         return self._loader
 
     def _load_profile(self, loader: Any) -> Any:
-        if hasattr(loader, "load_profile"):
-            return loader.load_profile(self.profile)
-        import instaloader  # pragma: no cover - fallback for older versions
+        import instaloader
 
         return instaloader.Profile.from_username(loader.context, self.profile)
 

@@ -3,12 +3,12 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 
 FORBIDDEN_REVIEW_BRANCHES = {"main", "master"}
@@ -158,16 +158,16 @@ def build_enrich_pr_body(
     )
 
 
-def build_review_branch(
-    prefix: str, kind: str, content: str, now: datetime | None = None
-) -> str:
-    now = now or datetime.now(timezone.utc)
-    if now.tzinfo is not None:
-        now = now.astimezone(timezone.utc)
+def build_review_branch(prefix: str, kind: str, content: str) -> str:
+    """Build a deterministic, content-addressed review branch name.
+
+    Retrying the same proposed data update reuses the same branch so a
+    transient failure can be reconciled with an existing open PR instead of
+    silently creating a duplicate PR.
+    """
     clean_prefix = (prefix or "pipeline").strip("/") or "pipeline"
-    stamp = now.strftime("%Y%m%d-%H%M%S")
     digest = hashlib.sha256(content.encode("utf-8")).hexdigest()[:7]
-    branch = f"{clean_prefix}/{kind}-{stamp}-{digest}"
+    branch = f"{clean_prefix}/{kind}-{digest}"
     if branch in FORBIDDEN_REVIEW_BRANCHES:
         raise ValueError("Refusing to generate a review branch named main/master")
     return branch
@@ -200,6 +200,9 @@ class GitHubClient:
         repository: str,
         api_url: str = "https://api.github.com",
         timeout: float = 30.0,
+        max_attempts: int = 3,
+        backoff_base: float = 0.5,
+        sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
         if not token:
             raise ValueError("GITHUB_TOKEN is required")
@@ -209,10 +212,13 @@ class GitHubClient:
         self.repository = repository
         self.api_url = api_url.rstrip("/")
         self.timeout = timeout
+        self.max_attempts = max(1, max_attempts)
+        self.backoff_base = backoff_base
+        self.sleep = sleep_fn
 
-    def request(
-        self, method: str, path: str, payload: dict[str, Any] | None = None
-    ) -> dict[str, Any]:
+    def _request_once(
+        self, method: str, path: str, payload: dict[str, Any] | None
+    ) -> Any:
         url = f"{self.api_url}{path}"
         data = None
         headers = {
@@ -238,13 +244,33 @@ class GitHubClient:
         if not body.strip():
             return {}
         try:
-            parsed = json.loads(body)
+            return json.loads(body)
         except json.JSONDecodeError as exc:
             raise GitHubAPIError(0, f"Invalid JSON response: {body[:200]}", path) from exc
-        return parsed if isinstance(parsed, dict) else {"data": parsed}
+
+    def request(
+        self, method: str, path: str, payload: dict[str, Any] | None = None
+    ) -> Any:
+        # POST /pulls is not blindly retried because a lost response could mean
+        # the PR was already created; ReviewPublisher reconciles that case.
+        ambiguous_write = method != "GET" and path.endswith("/pulls")
+        last_error: GitHubAPIError | None = None
+        for attempt in range(1, self.max_attempts + 1):
+            try:
+                return self._request_once(method, path, payload)
+            except GitHubAPIError as exc:
+                last_error = exc
+                retryable = exc.status == 0 or exc.status == 429 or exc.status >= 500
+                if ambiguous_write or not retryable or attempt >= self.max_attempts:
+                    raise
+                self.sleep(self.backoff_base * (2 ** (attempt - 1)))
+        raise last_error or GitHubAPIError(0, "GitHub request failed", path)
 
 
 class ReviewPublisher:
+    MAX_BASE_ATTEMPTS = 3
+    MAX_BRANCH_ATTEMPTS = 5
+
     def __init__(self, api: Any, repository: str) -> None:
         self.api = api
         self.repository = repository
@@ -260,28 +286,54 @@ class ReviewPublisher:
             raise GitHubAPIError(0, "GitHub API returned a non-object response", suffix)
         return result
 
-    def open_review_pr(
+    def _find_open_pr(self, base_branch: str, head_branch: str) -> dict[str, Any] | None:
+        owner = self.repository.split("/", 1)[0]
+        query = urllib.parse.urlencode(
+            {
+                "state": "open",
+                "head": f"{owner}:{head_branch}",
+                "base": base_branch,
+            }
+        )
+        response = self.api.request("GET", self._path(f"/pulls?{query}"), None)
+        if not isinstance(response, list):
+            return None
+        for pull in response:
+            if (
+                isinstance(pull, dict)
+                and isinstance(pull.get("number"), int)
+                and isinstance(pull.get("html_url"), str)
+            ):
+                return pull
+        return None
+
+    @staticmethod
+    def _result_from_pr(
+        pull: dict[str, Any],
+        *,
+        branch: str,
+        fallback_commit_sha: str,
+        base_branch: str,
+    ) -> PullRequestResult:
+        commit_sha = fallback_commit_sha
+        head = pull.get("head")
+        if isinstance(head, dict) and isinstance(head.get("sha"), str):
+            commit_sha = head["sha"]
+        return PullRequestResult(
+            number=int(pull["number"]),
+            html_url=str(pull["html_url"]),
+            branch=branch,
+            commit_sha=commit_sha,
+            base_branch=base_branch,
+        )
+
+    def _build_commit(
         self,
         *,
-        base_branch: str,
-        branch_name: str,
+        base_commit_sha: str,
         commit_message: str,
-        pr_title: str,
-        pr_body: str,
         files: dict[str, str],
-    ) -> PullRequestResult:
-        head = validate_review_branch(base_branch, branch_name)
-        if not files:
-            raise ValueError("At least one file is required for review commit")
-        if not pr_title.strip():
-            raise ValueError("PR title is required")
-
-        encoded_base = urllib.parse.quote(base_branch, safe="/")
-        ref = self._request("GET", f"/git/ref/heads/{encoded_base}")
-        base_commit_sha = (ref.get("object") or {}).get("sha")
-        if not base_commit_sha:
-            raise GitHubAPIError(0, "Missing base ref sha", "/git/ref")
-
+    ) -> str:
         commit = self._request("GET", f"/git/commits/{base_commit_sha}")
         base_tree_sha = (commit.get("tree") or {}).get("sha")
         if not base_tree_sha:
@@ -328,33 +380,138 @@ class ReviewPublisher:
         commit_sha = new_commit.get("sha")
         if not commit_sha:
             raise GitHubAPIError(0, "Missing new commit sha", "/git/commits")
+        return commit_sha
 
-        # Create a review branch only. The base branch is never modified here.
-        self._request(
-            "POST",
-            "/git/refs",
-            {"ref": f"refs/heads/{head}", "sha": commit_sha},
+    def _create_unique_branch(
+        self, head: str, commit_sha: str
+    ) -> str:
+        for attempt in range(self.MAX_BRANCH_ATTEMPTS):
+            candidate = head if attempt == 0 else f"{head}-{attempt + 1}"
+            try:
+                self._request(
+                    "POST",
+                    "/git/refs",
+                    {"ref": f"refs/heads/{candidate}", "sha": commit_sha},
+                )
+                return candidate
+            except GitHubAPIError as exc:
+                if exc.status != 422 or "already exists" not in exc.message.casefold():
+                    raise
+                # A retried create can hit the ref we just made; reuse it only
+                # if it points at the exact commit prepared above.
+                try:
+                    existing_ref = self._request(
+                        "GET",
+                        f"/git/ref/heads/{urllib.parse.quote(candidate, safe='/')}",
+                    )
+                    if (existing_ref.get("object") or {}).get("sha") == commit_sha:
+                        return candidate
+                except GitHubAPIError:
+                    pass
+        raise GitHubAPIError(
+            422, "Could not create a unique review branch", "/git/refs"
         )
 
-        pr = self._request(
-            "POST",
-            "/pulls",
-            {
-                "title": pr_title,
-                "head": head,
-                "base": base_branch,
-                "body": pr_body,
-            },
-        )
-        number = pr.get("number")
-        html_url = pr.get("html_url")
-        if not isinstance(number, int) or not isinstance(html_url, str):
-            raise GitHubAPIError(0, "GitHub PR response missing number/html_url", "/pulls")
+    def open_review_pr(
+        self,
+        *,
+        base_branch: str,
+        branch_name: str,
+        commit_message: str,
+        pr_title: str,
+        pr_body: str,
+        files: dict[str, str],
+    ) -> PullRequestResult:
+        head = validate_review_branch(base_branch, branch_name)
+        if not files:
+            raise ValueError("At least one file is required for review commit")
+        if not pr_title.strip():
+            raise ValueError("PR title is required")
 
-        return PullRequestResult(
-            number=number,
-            html_url=html_url,
-            branch=head,
-            commit_sha=commit_sha,
-            base_branch=base_branch,
+        # Content-addressed branches make retries idempotent: reuse an already
+        # open review PR instead of opening a duplicate.
+        existing_pr = self._find_open_pr(base_branch, head)
+        if existing_pr:
+            return self._result_from_pr(
+                existing_pr,
+                branch=head,
+                fallback_commit_sha="",
+                base_branch=base_branch,
+            )
+
+        encoded_base = urllib.parse.quote(base_branch, safe="/")
+        base_changed: GitHubAPIError | None = None
+
+        for _ in range(self.MAX_BASE_ATTEMPTS):
+            ref = self._request("GET", f"/git/ref/heads/{encoded_base}")
+            base_commit_sha = (ref.get("object") or {}).get("sha")
+            if not base_commit_sha:
+                raise GitHubAPIError(0, "Missing base ref sha", "/git/ref")
+
+            commit_sha = self._build_commit(
+                base_commit_sha=base_commit_sha,
+                commit_message=commit_message,
+                files=files,
+            )
+
+            # Catch a concurrent merge landing while the commit was prepared;
+            # rebuilding on the new base avoids silently reverting that change.
+            latest_ref = self._request("GET", f"/git/ref/heads/{encoded_base}")
+            if (latest_ref.get("object") or {}).get("sha") != base_commit_sha:
+                base_changed = GitHubAPIError(
+                    409, "Base branch moved while preparing review PR", "/git/ref"
+                )
+                continue
+
+            branch = self._create_unique_branch(head, commit_sha)
+            try:
+                pr = self._request(
+                    "POST",
+                    "/pulls",
+                    {
+                        "title": pr_title,
+                        "head": branch,
+                        "base": base_branch,
+                        "body": pr_body,
+                    },
+                )
+            except GitHubAPIError:
+                # The response may have been lost after GitHub created the PR;
+                # check before cleaning up the branch we just pushed.
+                reconciled = self._find_open_pr(base_branch, branch)
+                if reconciled:
+                    return self._result_from_pr(
+                        reconciled,
+                        branch=branch,
+                        fallback_commit_sha=commit_sha,
+                        base_branch=base_branch,
+                    )
+                try:
+                    self.api.request(
+                        "DELETE",
+                        self._path(
+                            f"/git/refs/heads/{urllib.parse.quote(branch, safe='/')}"
+                        ),
+                        None,
+                    )
+                except Exception:
+                    pass
+                raise
+
+            number = pr.get("number")
+            html_url = pr.get("html_url")
+            if not isinstance(number, int) or not isinstance(html_url, str):
+                raise GitHubAPIError(
+                    0, "GitHub PR response missing number/html_url", "/pulls"
+                )
+            return PullRequestResult(
+                number=number,
+                html_url=html_url,
+                branch=branch,
+                commit_sha=commit_sha,
+                base_branch=base_branch,
+            )
+
+        raise base_changed or GitHubAPIError(
+            409, "Base branch kept changing; try again later", "/git/ref"
         )

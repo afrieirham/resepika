@@ -87,6 +87,8 @@ class Settings:
     github_api_url: str
     github_base_branch: str
     github_review_branch_prefix: str
+    github_max_attempts: int
+    github_backoff_base: float
 
     enrich_limit: int
 
@@ -169,6 +171,8 @@ class Settings:
                 env, "GITHUB_REVIEW_BRANCH_PREFIX", "pipeline"
             )
             or "pipeline",
+            github_max_attempts=_int(env, "GITHUB_MAX_ATTEMPTS", 3),
+            github_backoff_base=_float(env, "GITHUB_BACKOFF_BASE_SECONDS", 0.5),
             enrich_limit=_int(env, "ENRICH_LIMIT", 25),
         )
 

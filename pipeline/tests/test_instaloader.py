@@ -35,11 +35,20 @@ class FakeProfile:
 class FakeLoader:
     def __init__(self, posts):
         self.posts = posts
+        self.context = object()
         self.loaded_profiles = []
 
-    def load_profile(self, username):
-        self.loaded_profiles.append(username)
-        return FakeProfile(self.posts)
+
+class FakeProfileClass:
+    """Stand-in for instaloader.Profile in the mocked source test."""
+
+    posts: list = []
+    loaded_profiles: list[str] = []
+
+    @staticmethod
+    def from_username(context, username):
+        FakeProfileClass.loaded_profiles.append(username)
+        return FakeProfile(FakeProfileClass.posts)
 
 
 class InstaloaderSourceTests(unittest.TestCase):
@@ -55,14 +64,19 @@ class InstaloaderSourceTests(unittest.TestCase):
             FakePost("SC3", "Ketiga", url="https://cdn.test/3.jpg"),
         ]
         loader = FakeLoader(posts)
+        FakeProfileClass.posts = posts
+        FakeProfileClass.loaded_profiles = []
+        fake_module = types.ModuleType("instaloader")
+        fake_module.Profile = FakeProfileClass
         source = InstaloaderSource(
             profile="khairulaming",
             session_file=Path("/tmp/does-not-matter"),
             max_posts=2,
             loader=loader,
         )
-        raw_posts = list(source.iter_posts())
-        self.assertEqual(loader.loaded_profiles, ["khairulaming"])
+        with mock.patch.dict(sys.modules, {"instaloader": fake_module}):
+            raw_posts = list(source.iter_posts())
+        self.assertEqual(FakeProfileClass.loaded_profiles, ["khairulaming"])
         self.assertEqual([post.shortcode for post in raw_posts], ["SC1", "SC2"])
         self.assertEqual(raw_posts[0].caption, "Resepi satu")
         self.assertEqual(raw_posts[0].date_utc, "2026-01-02T03:04:05Z")

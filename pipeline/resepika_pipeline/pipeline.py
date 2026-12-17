@@ -159,6 +159,8 @@ def _build_live_inputs(
                 token=settings.github_token or "",
                 repository=settings.github_repository,
                 api_url=settings.github_api_url,
+                max_attempts=settings.github_max_attempts,
+                backoff_base=settings.github_backoff_base,
             ),
             settings.github_repository,
         )
@@ -196,7 +198,7 @@ def run_ingest(
     logger: logging.Logger | None = None,
 ) -> IngestReport:
     logger = logger or logging.getLogger("resepika_pipeline")
-    now_dt, now_iso = _iso_now(now)
+    _, now_iso = _iso_now(now)
 
     if fixture_path is not None:
         # Fixture mode is always an offline preview: no network/PR/upload.
@@ -386,7 +388,7 @@ def run_ingest(
             data_file=data_path,
         )
         branch = build_review_branch(
-            settings.github_review_branch_prefix, "ingest", new_content, now_dt
+            settings.github_review_branch_prefix, "ingest", new_content
         )
         report.pr_title = pr_title
         report.pr_body = pr_body
@@ -404,6 +406,7 @@ def run_ingest(
                 files={data_path: new_content},
             )
             report.pull_request = result
+            report.branch = result.branch
             for recipe in report.candidates:
                 state.mark_pr_opened(
                     recipe.id,
@@ -431,7 +434,7 @@ def run_enrich_existing(
     logger: logging.Logger | None = None,
 ) -> EnrichReport:
     logger = logger or logging.getLogger("resepika_pipeline")
-    now_dt, now_iso = _iso_now(now)
+    _, now_iso = _iso_now(now)
 
     recipes = load_recipes(settings.data_file)
     category_definitions = load_category_definitions(settings.categories_file)
@@ -599,7 +602,7 @@ def run_enrich_existing(
         pr_title = f"chore(pipeline): enrich {len(changed_order)} existing recipe(s)"
         pr_body = build_enrich_pr_body(report.items, data_file=data_path)
         branch = build_review_branch(
-            settings.github_review_branch_prefix, "enrich", new_content, now_dt
+            settings.github_review_branch_prefix, "enrich", new_content
         )
         report.pr_title = pr_title
         report.pr_body = pr_body
@@ -617,6 +620,7 @@ def run_enrich_existing(
                 files={data_path: new_content},
             )
             report.pull_request = result
+            report.branch = result.branch
             for recipe_id in changed_order:
                 state.mark_pr_opened(
                     recipe_id,

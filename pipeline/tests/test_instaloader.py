@@ -1,0 +1,164 @@
+import sys
+import tempfile
+import types
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest import mock
+
+from resepika_pipeline.instaloader_source import (
+    FixtureSource,
+    InstaloaderSource,
+    default_fixture_path,
+)
+
+from _support import SAMPLE_FIXTURE_PATH
+
+
+class FakePost:
+    def __init__(self, shortcode, caption, *, is_video=False, date_utc=None, url=None):
+        self.shortcode = shortcode
+        self.caption = caption
+        self.is_video = is_video
+        self.date_utc = date_utc
+        self.url = url
+
+
+class FakeProfile:
+    def __init__(self, posts):
+        self._posts = posts
+
+    def get_posts(self):
+        return iter(self._posts)
+
+
+class FakeLoader:
+    def __init__(self, posts):
+        self.posts = posts
+        self.loaded_profiles = []
+
+    def load_profile(self, username):
+        self.loaded_profiles.append(username)
+        return FakeProfile(self.posts)
+
+
+class InstaloaderSourceTests(unittest.TestCase):
+    def test_mocked_instaloader_posts_and_max_posts(self):
+        posts = [
+            FakePost(
+                "SC1",
+                "Resepi satu",
+                date_utc=datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc),
+                url="https://cdn.test/1.jpg",
+            ),
+            FakePost("SC2", None, is_video=True, url="https://cdn.test/v.mp4"),
+            FakePost("SC3", "Ketiga", url="https://cdn.test/3.jpg"),
+        ]
+        loader = FakeLoader(posts)
+        source = InstaloaderSource(
+            profile="khairulaming",
+            session_file=Path("/tmp/does-not-matter"),
+            max_posts=2,
+            loader=loader,
+        )
+        raw_posts = list(source.iter_posts())
+        self.assertEqual(loader.loaded_profiles, ["khairulaming"])
+        self.assertEqual([post.shortcode for post in raw_posts], ["SC1", "SC2"])
+        self.assertEqual(raw_posts[0].caption, "Resepi satu")
+        self.assertEqual(raw_posts[0].date_utc, "2026-01-02T03:04:05Z")
+        self.assertEqual(raw_posts[0].image_url, "https://cdn.test/1.jpg")
+        self.assertFalse(raw_posts[0].is_video)
+        self.assertTrue(raw_posts[1].is_video)
+        self.assertEqual(raw_posts[1].caption, "")
+        self.assertIsNone(raw_posts[1].image_url)
+        self.assertIsNone(source.fetch_image(raw_posts[1]))
+
+    def test_create_loader_loads_session_file_and_disables_downloads(self):
+        instances = []
+
+        class FakeInstaloaderClass:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+                self.session_calls = []
+                instances.append(self)
+
+            def load_session_from_file(self, username, filename):
+                self.session_calls.append((username, filename))
+
+        fake_module = types.ModuleType("instaloader")
+        fake_module.Instaloader = FakeInstaloaderClass
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            session_file = tmp_path / "instagram-session"
+            session_file.write_text("secret-session", encoding="utf-8")
+            with mock.patch.dict(sys.modules, {"instaloader": fake_module}):
+                source = InstaloaderSource(
+                    profile="chef",
+                    session_file=session_file,
+                    state_dir=tmp_path,
+                )
+                loader = source._get_loader()
+            self.assertEqual(len(instances), 1)
+            self.assertIs(loader, instances[0])
+            self.assertFalse(loader.kwargs["download_videos"])
+            self.assertFalse(loader.kwargs["download_pictures"])
+            self.assertFalse(loader.kwargs["download_video_thumbnails"])
+            self.assertEqual(
+                loader.session_calls, [("chef", str(session_file))]
+            )
+            self.assertTrue(loader.kwargs["dirname_pattern"].endswith("ig-cache"))
+
+    def test_create_loader_warns_when_session_missing(self):
+        class FakeInstaloaderClass:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+        fake_module = types.ModuleType("instaloader")
+        fake_module.Instaloader = FakeInstaloaderClass
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            with mock.patch.dict(sys.modules, {"instaloader": fake_module}):
+                source = InstaloaderSource(
+                    profile="chef",
+                    session_file=tmp_path / "missing-session",
+                    state_dir=tmp_path,
+                )
+                with self.assertLogs(source.logger, level="WARNING") as logs:
+                    loader = source._get_loader()
+            self.assertIsNotNone(loader)
+            self.assertTrue(
+                any("session file" in line and "missing" in line.lower() for line in logs.output)
+            )
+
+    def test_fixture_source_reads_local_posts_and_images(self):
+        self.assertTrue(default_fixture_path().exists())
+        source = FixtureSource(SAMPLE_FIXTURE_PATH)
+        posts = list(source.iter_posts())
+        self.assertEqual([post.shortcode for post in posts], [
+            "SAMPLE001",
+            "SAMPLE002",
+            "SAMPLE003",
+            "SAMPLE004",
+            "DQs-8VdExBg",
+        ])
+        first = posts[0]
+        self.assertIsNotNone(first.ai_result)
+        self.assertTrue(first.image_bytes and first.image_bytes.startswith(b"\xff\xd8"))
+        self.assertEqual(source.fetch_image(first), first.image_bytes)
+        self.assertTrue(posts[2].is_video)
+        self.assertIsNone(posts[3].ai_result)
+
+    def test_fixture_source_rejects_invalid_shape(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "bad.json"
+            bad.write_text('{"posts": "nope"}', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                FixtureSource(bad)
+            bad.write_text('[{"shortcode": "../escape", "caption": "x"}]', encoding="utf-8")
+            source = FixtureSource(bad)
+            with self.assertRaises(Exception):
+                list(source.iter_posts())
+
+
+if __name__ == "__main__":
+    unittest.main()

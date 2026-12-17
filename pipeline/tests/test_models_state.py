@@ -1,0 +1,174 @@
+import json
+import stat
+import tempfile
+import unittest
+from pathlib import Path
+
+from resepika_pipeline.models import (
+    DataValidationError,
+    RECIPE_FIELDS,
+    Recipe,
+    caption_hash,
+    load_category_definitions,
+    load_recipes,
+    recipe_id_from_post_url,
+    serialize_recipes,
+)
+from resepika_pipeline.state import StateStore, PipelineState
+
+from _support import CATEGORIES_PATH, REAL_DATA_PATH
+
+
+class DataMigrationTests(unittest.TestCase):
+    def test_recipes_json_has_400_complete_recipes(self):
+        recipes = load_recipes(REAL_DATA_PATH)
+        self.assertEqual(len(recipes), 400)
+        self.assertEqual(len({recipe.id for recipe in recipes}), 400)
+
+        raw = json.loads(REAL_DATA_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(len(raw), 400)
+        for entry in raw:
+            self.assertEqual(set(entry.keys()), set(RECIPE_FIELDS))
+
+        first = recipes[0]
+        self.assertEqual(first.id, "DQs-8VdExBg")
+        self.assertEqual(
+            first.title,
+            "Kopi Kampung Tarik, Air Sirap Kenduri Balang, Air Buah Sparkling",
+        )
+        self.assertEqual(first.postUrl, "https://www.instagram.com/p/DQs-8VdExBg/")
+        self.assertEqual(
+            first.thumbnailUrl,
+            "https://storage.resepika.com/kopi-kampung-tarik-air-sirap-kenduri-balang-air-buah-sparkling.jpg",
+        )
+        self.assertTrue(first.caption.startswith("Musim kahwin akan tiba"))
+
+        last = recipes[-1]
+        self.assertEqual(last.title, "Breakfast Egg Muffin")
+        self.assertEqual(last.id, "BfdQiJPhizp")
+
+        for recipe in recipes:
+            self.assertIsNone(recipe.createdAt)
+            self.assertEqual(recipe.categories, [])
+            self.assertEqual(recipe.ingredients, [])
+
+        # Captions (including empty ones) were preserved, never dropped.
+        self.assertEqual(sum(1 for recipe in recipes if not recipe.caption), 9)
+
+    def test_category_definitions_match_shared_ids(self):
+        definitions = load_category_definitions(CATEGORIES_PATH)
+        self.assertEqual(
+            [item["id"] for item in definitions],
+            ["breakfast", "main", "side", "snack", "dessert", "drink"],
+        )
+        self.assertTrue(all(item["label"] for item in definitions))
+
+    def test_recipe_id_from_post_url_and_fallback(self):
+        self.assertEqual(
+            recipe_id_from_post_url("https://www.instagram.com/p/DQs-8VdExBg/"),
+            "DQs-8VdExBg",
+        )
+        self.assertEqual(
+            recipe_id_from_post_url(
+                "https://www.instagram.com/khairulaming/p/DHVN7aQSBHa/"
+            ),
+            "DHVN7aQSBHa",
+        )
+        self.assertEqual(
+            recipe_id_from_post_url("https://instagram.com/reel/ABC_def-1/"),
+            "ABC_def-1",
+        )
+        fallback_a = recipe_id_from_post_url("https://example.com/not-instagram")
+        fallback_b = recipe_id_from_post_url("https://example.com/not-instagram")
+        fallback_c = recipe_id_from_post_url("https://example.com/other")
+        self.assertTrue(fallback_a.startswith("url-"))
+        self.assertEqual(fallback_a, fallback_b)
+        self.assertNotEqual(fallback_a, fallback_c)
+
+    def test_recipe_validation_and_roundtrip(self):
+        recipe = Recipe(
+            id="ABC",
+            title="Tajuk",
+            postUrl="https://www.instagram.com/p/ABC/",
+            thumbnailUrl="https://media.test/instagram/ABC.jpg",
+            caption="Kapsyen",
+            createdAt="2026-01-02T03:04:05Z",
+            categories=["main"],
+            ingredients=["ayam"],
+        )
+        again = Recipe.from_dict(json.loads(serialize_recipes([recipe]))[0])
+        self.assertEqual(recipe, again)
+        with self.assertRaises(DataValidationError):
+            Recipe.from_dict({"id": "x"})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "recipes.json"
+            path.write_text(
+                serialize_recipes([recipe, Recipe.from_dict(recipe.to_dict())]),
+                encoding="utf-8",
+            )
+            with self.assertRaises(DataValidationError):
+                load_recipes(path)
+
+
+class StateTests(unittest.TestCase):
+    def test_rejected_closed_and_pr_opened_are_persisted_and_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StateStore(Path(tmp) / "state")
+            state = store.load()
+            state.mark_rejected(
+                "REJ1",
+                "hash1",
+                "promo",
+                now="2026-01-01T00:00:00Z",
+                kind="ingest",
+                confidence=0.2,
+            )
+            state.mark_closed("CLOSED1", caption_digest="hash2", now="2026-01-01T00:00:00Z")
+            state.mark_pr_opened(
+                "PR1",
+                "hash3",
+                pr_url="https://github.test/pull/1",
+                branch="pipeline/ingest-x",
+                kind="ingest",
+                now="2026-01-01T00:00:00Z",
+            )
+            state.mark_seen("SEEN1", "hash4", now="2026-01-01T00:00:00Z")
+            state.put_ai(
+                "AI1",
+                "Resepi pertama",
+                {"is_recipe": True, "title": "Pertama"},
+                now="2026-01-01T00:00:00Z",
+            )
+            store.save(state)
+
+            self.assertEqual(stat.S_IMODE(store.path.stat().st_mode), 0o600)
+            reloaded = store.load()
+            for shortcode in ("REJ1", "CLOSED1", "PR1", "SEEN1"):
+                self.assertTrue(reloaded.is_processed(shortcode), shortcode)
+            self.assertEqual(reloaded.decisions["REJ1"]["status"], "rejected")
+            self.assertEqual(reloaded.decisions["CLOSED1"]["status"], "closed")
+            self.assertEqual(reloaded.decisions["PR1"]["status"], "pr_opened")
+            self.assertEqual(reloaded.decisions["PR1"]["kind"], "ingest")
+            self.assertFalse(reloaded.is_processed("NEW1"))
+
+            self.assertTrue(reloaded.is_processed("REJ1", "hash1"))
+            self.assertFalse(reloaded.is_processed("REJ1", "different"))
+            self.assertIsNotNone(reloaded.get_ai("AI1", "Resepi pertama"))
+            self.assertIsNone(reloaded.get_ai("AI1", "Resepi diubah"))
+
+            raw = json.loads(store.path.read_text(encoding="utf-8"))
+            self.assertEqual(set(raw.keys()), {"version", "seen", "decisions", "ai_cache"})
+
+    def test_caption_hash_is_stable_and_sensitive(self):
+        self.assertEqual(caption_hash("  abc  "), caption_hash("abc"))
+        self.assertNotEqual(caption_hash("abc"), caption_hash("abcd"))
+
+    def test_corrupt_state_file_falls_back_to_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StateStore(Path(tmp))
+            store.path.write_text("{not json", encoding="utf-8")
+            self.assertEqual(store.load().to_dict(), PipelineState().to_dict())
+
+
+if __name__ == "__main__":
+    unittest.main()

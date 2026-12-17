@@ -1,0 +1,203 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Mapping
+
+
+DEFAULT_AI_BASE_URL = "https://opencode.ai/go/v1"
+DEFAULT_AI_MODEL = "opencode-go/deepseek-v4.1-flash"
+DEFAULT_PUBLIC_MEDIA_URL = "https://storage.resepika.com"
+DEFAULT_IG_PROFILE = "khairulaming"
+DEFAULT_GITHUB_REPOSITORY = "afrieirham/resepika"
+DEFAULT_GITHUB_API_URL = "https://api.github.com"
+
+
+class ConfigError(RuntimeError):
+    """Raised when required configuration is missing or invalid."""
+
+
+def _clean(env: Mapping[str, str], name: str, default: str | None = None) -> str | None:
+    value = env.get(name)
+    if value is None or value.strip() == "":
+        return default
+    return value.strip()
+
+
+def _int(env: Mapping[str, str], name: str, default: int) -> int:
+    raw = _clean(env, name)
+    if raw is None:
+        return default
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{name} must be an integer, got {raw!r}") from exc
+
+
+def _float(env: Mapping[str, str], name: str, default: float) -> float:
+    raw = _clean(env, name)
+    if raw is None:
+        return default
+    try:
+        return float(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{name} must be a number, got {raw!r}") from exc
+
+
+def _path(value: str | None, base: Path, default: Path) -> Path:
+    if value is None:
+        return default
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = base / path
+    return path.resolve()
+
+
+@dataclass(frozen=True)
+class Settings:
+    repo_root: Path
+    data_file: Path
+    categories_file: Path
+    state_dir: Path
+
+    ig_profile: str
+    ig_session_file: Path
+    ig_max_posts: int
+
+    ai_base_url: str
+    ai_api_key: str | None
+    ai_model: str
+    ai_timeout_seconds: float
+    ai_max_attempts: int
+    ai_backoff_base: float
+    ai_min_confidence: float
+
+    media_endpoint_url: str | None
+    media_access_key_id: str | None
+    media_secret_access_key: str | None
+    media_bucket: str
+    media_region: str
+    public_media_url: str
+    thumbnail_max_size: int
+    thumbnail_jpeg_quality: int
+
+    github_token: str | None
+    github_repository: str
+    github_api_url: str
+    github_base_branch: str
+    github_review_branch_prefix: str
+
+    enrich_limit: int
+
+    @classmethod
+    def from_env(
+        cls,
+        env: Mapping[str, str] | None = None,
+        repo_root: Path | None = None,
+    ) -> "Settings":
+        env = os.environ if env is None else env
+
+        if repo_root is None:
+            env_root = _clean(env, "RESEPIKA_REPO_ROOT")
+            if env_root:
+                repo_root = Path(env_root).expanduser().resolve()
+            else:
+                repo_root = Path(__file__).resolve().parents[2]
+
+        repo_root = Path(repo_root).resolve()
+        state_dir = _path(
+            _clean(env, "STATE_DIR"),
+            repo_root,
+            repo_root / ".pipeline-state",
+        )
+
+        return cls(
+            repo_root=repo_root,
+            data_file=_path(
+                _clean(env, "RESEPIKA_DATA_FILE"),
+                repo_root,
+                repo_root / "data" / "recipes.json",
+            ),
+            categories_file=_path(
+                _clean(env, "RESEPIKA_CATEGORIES_FILE"),
+                repo_root,
+                repo_root / "data" / "categories.json",
+            ),
+            state_dir=state_dir,
+            ig_profile=_clean(env, "IG_PROFILE", DEFAULT_IG_PROFILE) or DEFAULT_IG_PROFILE,
+            ig_session_file=_path(
+                _clean(env, "IG_SESSION_FILE"),
+                repo_root,
+                state_dir / "instagram-session",
+            ),
+            ig_max_posts=_int(env, "IG_MAX_POSTS", 20),
+            ai_base_url=_clean(env, "AI_BASE_URL", DEFAULT_AI_BASE_URL) or DEFAULT_AI_BASE_URL,
+            ai_api_key=_clean(env, "AI_API_KEY"),
+            ai_model=_clean(env, "AI_MODEL", DEFAULT_AI_MODEL) or DEFAULT_AI_MODEL,
+            ai_timeout_seconds=_float(env, "AI_TIMEOUT_SECONDS", 60.0),
+            ai_max_attempts=_int(env, "AI_MAX_ATTEMPTS", 3),
+            ai_backoff_base=_float(env, "AI_BACKOFF_BASE_SECONDS", 1.0),
+            ai_min_confidence=_float(env, "AI_MIN_RECIPE_CONFIDENCE", 0.5),
+            media_endpoint_url=_clean(env, "R2_ENDPOINT_URL")
+            or _clean(env, "S3_ENDPOINT_URL"),
+            media_access_key_id=_clean(env, "R2_ACCESS_KEY_ID")
+            or _clean(env, "S3_ACCESS_KEY_ID"),
+            media_secret_access_key=_clean(env, "R2_SECRET_ACCESS_KEY")
+            or _clean(env, "S3_SECRET_ACCESS_KEY"),
+            media_bucket=_clean(env, "R2_BUCKET")
+            or _clean(env, "S3_BUCKET")
+            or "resepika-media",
+            media_region=_clean(env, "R2_REGION")
+            or _clean(env, "S3_REGION")
+            or "auto",
+            public_media_url=_clean(
+                env, "PUBLIC_MEDIA_URL", DEFAULT_PUBLIC_MEDIA_URL
+            )
+            or DEFAULT_PUBLIC_MEDIA_URL,
+            thumbnail_max_size=_int(env, "THUMBNAIL_MAX_SIZE", 1080),
+            thumbnail_jpeg_quality=_int(env, "THUMBNAIL_JPEG_QUALITY", 82),
+            github_token=_clean(env, "GITHUB_TOKEN"),
+            github_repository=_clean(
+                env, "GITHUB_REPOSITORY", DEFAULT_GITHUB_REPOSITORY
+            )
+            or DEFAULT_GITHUB_REPOSITORY,
+            github_api_url=_clean(env, "GITHUB_API_URL", DEFAULT_GITHUB_API_URL)
+            or DEFAULT_GITHUB_API_URL,
+            github_base_branch=_clean(env, "GITHUB_BASE_BRANCH", "main") or "main",
+            github_review_branch_prefix=_clean(
+                env, "GITHUB_REVIEW_BRANCH_PREFIX", "pipeline"
+            )
+            or "pipeline",
+            enrich_limit=_int(env, "ENRICH_LIMIT", 25),
+        )
+
+    def require_live_config(
+        self,
+        *,
+        need_ai: bool = True,
+        need_media: bool = True,
+        need_github: bool = True,
+    ) -> None:
+        missing: list[str] = []
+        if need_ai and not self.ai_api_key:
+            missing.append("AI_API_KEY")
+        if need_media:
+            if not self.media_endpoint_url:
+                missing.append("R2_ENDPOINT_URL (or S3_ENDPOINT_URL)")
+            if not self.media_access_key_id:
+                missing.append("R2_ACCESS_KEY_ID (or S3_ACCESS_KEY_ID)")
+            if not self.media_secret_access_key:
+                missing.append("R2_SECRET_ACCESS_KEY (or S3_SECRET_ACCESS_KEY)")
+            if not self.media_bucket:
+                missing.append("R2_BUCKET (or S3_BUCKET)")
+        if need_github:
+            if not self.github_token:
+                missing.append("GITHUB_TOKEN")
+            if not self.github_repository:
+                missing.append("GITHUB_REPOSITORY")
+        if missing:
+            raise ConfigError(
+                "Missing required environment variables for live run: "
+                + ", ".join(missing)
+            )

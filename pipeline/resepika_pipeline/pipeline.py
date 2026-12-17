@@ -1,0 +1,632 @@
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from .ai import (
+    AIClient,
+    AIError,
+    AIResponseError,
+    HeuristicAI,
+    validate_ai_result,
+)
+from .config import Settings
+from .github_pr import (
+    GitHubClient,
+    PullRequestResult,
+    ReviewItem,
+    ReviewPublisher,
+    build_enrich_pr_body,
+    build_ingest_pr_body,
+    build_review_branch,
+)
+from .instaloader_source import (
+    FixtureSource,
+    InstaloaderSource,
+    PostSource,
+    RawPost,
+    default_fixture_path,
+)
+from .models import (
+    Recipe,
+    build_candidate_recipe,
+    caption_hash as compute_caption_hash,
+    load_category_definitions,
+    load_recipes,
+    serialize_recipes,
+)
+from .state import StateStore
+from .storage import (
+    DryRunMediaStore,
+    MediaUploader,
+    StoredMedia,
+    build_image_key,
+    build_public_url,
+)
+
+
+@dataclass
+class RejectedItem:
+    shortcode: str
+    title: str
+    confidence: float
+    reason: str
+
+
+@dataclass
+class IngestReport:
+    dry_run: bool
+    skipped: list[tuple[str, str]] = field(default_factory=list)
+    rejected: list[RejectedItem] = field(default_factory=list)
+    candidates: list[Recipe] = field(default_factory=list)
+    candidate_items: list[ReviewItem] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+    pr_title: str | None = None
+    pr_body: str | None = None
+    branch: str | None = None
+    pull_request: PullRequestResult | None = None
+    planned_content: str | None = None
+
+
+@dataclass
+class EnrichReport:
+    dry_run: bool
+    updated_recipes: list[Recipe] = field(default_factory=list)
+    items: list[ReviewItem] = field(default_factory=list)
+    skipped: list[tuple[str, str]] = field(default_factory=list)
+    rejected: list[RejectedItem] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+    pr_title: str | None = None
+    pr_body: str | None = None
+    branch: str | None = None
+    pull_request: PullRequestResult | None = None
+    planned_content: str | None = None
+
+
+def _iso_now(now: datetime | None) -> tuple[datetime, str]:
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    current = current.astimezone(timezone.utc)
+    return current, current.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _data_path_for_pr(settings: Settings) -> str:
+    try:
+        return settings.data_file.resolve().relative_to(settings.repo_root.resolve()).as_posix()
+    except ValueError:
+        return "data/recipes.json"
+
+
+def _save_live(state_store: StateStore, state: Any, dry_run: bool) -> None:
+    if not dry_run:
+        state_store.save(state)
+
+
+def _build_live_inputs(
+    settings: Settings,
+    *,
+    category_definitions: list[dict[str, str]],
+    dry_run: bool,
+    ai: Any | None,
+    media: Any | None,
+    publisher: ReviewPublisher | None,
+    need_media: bool,
+) -> tuple[Any, Any, ReviewPublisher | None]:
+    if not dry_run:
+        settings.require_live_config(
+            need_ai=ai is None,
+            need_media=need_media and media is None,
+            need_github=publisher is None,
+        )
+    if ai is None:
+        if dry_run:
+            ai = HeuristicAI(category_definitions)
+        else:
+            ai = AIClient(
+                base_url=settings.ai_base_url,
+                api_key=settings.ai_api_key or "",
+                model=settings.ai_model,
+                category_definitions=category_definitions,
+                timeout_seconds=settings.ai_timeout_seconds,
+                max_attempts=settings.ai_max_attempts,
+                backoff_base=settings.ai_backoff_base,
+            )
+    if need_media and media is None:
+        if dry_run:
+            media = DryRunMediaStore(
+                public_media_url=settings.public_media_url,
+                max_size=settings.thumbnail_max_size,
+                quality=settings.thumbnail_jpeg_quality,
+            )
+        else:
+            media = MediaUploader(
+                bucket=settings.media_bucket,
+                endpoint_url=settings.media_endpoint_url or "",
+                access_key_id=settings.media_access_key_id or "",
+                secret_access_key=settings.media_secret_access_key or "",
+                region=settings.media_region,
+                public_media_url=settings.public_media_url,
+                max_size=settings.thumbnail_max_size,
+                quality=settings.thumbnail_jpeg_quality,
+            )
+    if publisher is None and not dry_run:
+        publisher = ReviewPublisher(
+            GitHubClient(
+                token=settings.github_token or "",
+                repository=settings.github_repository,
+                api_url=settings.github_api_url,
+            ),
+            settings.github_repository,
+        )
+    return ai, media, publisher
+
+
+def _resolve_cached_ai(
+    state: Any,
+    shortcode: str,
+    caption: str,
+    category_definitions: list[dict[str, str]],
+    logger: logging.Logger,
+) -> Any | None:
+    cached = state.get_ai(shortcode, caption)
+    if cached is None:
+        return None
+    try:
+        return validate_ai_result(cached, category_definitions)
+    except AIResponseError as exc:
+        logger.warning("Ignoring invalid AI cache for %s: %s", shortcode, exc)
+        return None
+
+
+def run_ingest(
+    settings: Settings,
+    *,
+    dry_run: bool = False,
+    fixture_path: Path | None = None,
+    source: PostSource | None = None,
+    ai: Any | None = None,
+    media: Any | None = None,
+    publisher: ReviewPublisher | None = None,
+    state_store: StateStore | None = None,
+    now: datetime | None = None,
+    logger: logging.Logger | None = None,
+) -> IngestReport:
+    logger = logger or logging.getLogger("resepika_pipeline")
+    now_dt, now_iso = _iso_now(now)
+
+    if fixture_path is not None:
+        # Fixture mode is always an offline preview: no network/PR/upload.
+        dry_run = True
+
+    recipes = load_recipes(settings.data_file)
+    category_definitions = load_category_definitions(settings.categories_file)
+    state_store = state_store or StateStore(settings.state_dir)
+    state = state_store.load()
+
+    if source is None:
+        if dry_run:
+            selected_fixture = fixture_path or default_fixture_path()
+            logger.info("Dry-run: using offline fixture %s", selected_fixture)
+            source = FixtureSource(selected_fixture)
+        else:
+            source = InstaloaderSource(
+                profile=settings.ig_profile,
+                session_file=settings.ig_session_file,
+                max_posts=settings.ig_max_posts,
+                state_dir=settings.state_dir,
+                logger=logger,
+            )
+
+    ai_client, media_store, publisher = _build_live_inputs(
+        settings,
+        category_definitions=category_definitions,
+        dry_run=dry_run,
+        ai=ai,
+        media=media,
+        publisher=publisher,
+        need_media=True,
+    )
+
+    report = IngestReport(dry_run=dry_run)
+    existing_ids = {recipe.id for recipe in recipes}
+    handled: set[str] = set(existing_ids)
+    candidate_digests: dict[str, str] = {}
+
+    for post in source.iter_posts():
+        shortcode = post.shortcode
+        if post.is_video:
+            report.skipped.append(("video", shortcode))
+            continue
+        caption = (post.caption or "").strip()
+        if not caption:
+            report.skipped.append(("empty_caption", shortcode))
+            continue
+        if shortcode in existing_ids:
+            report.skipped.append(("existing", shortcode))
+            continue
+        if shortcode in handled:
+            report.skipped.append(("duplicate", shortcode))
+            continue
+        if state.is_processed(shortcode):
+            report.skipped.append(("state", shortcode))
+            continue
+        handled.add(shortcode)
+
+        digest = compute_caption_hash(caption)
+        ai_result = _resolve_cached_ai(
+            state, shortcode, caption, category_definitions, logger
+        )
+        if ai_result is None and post.ai_result is not None:
+            try:
+                ai_result = validate_ai_result(post.ai_result, category_definitions)
+            except AIResponseError as exc:
+                message = f"{shortcode}: invalid fixture AI result: {exc}"
+                logger.error(message)
+                report.errors.append(message)
+                continue
+        if ai_result is None:
+            try:
+                ai_result = ai_client.triage(caption, shortcode=shortcode)
+            except AIError as exc:
+                message = f"{shortcode}: AI triage failed: {exc}"
+                logger.error(message)
+                report.errors.append(message)
+                continue
+            state.put_ai(shortcode, caption, ai_result.to_dict(), now=now_iso)
+            _save_live(state_store, state, dry_run)
+
+        reject_reason = None
+        if not ai_result.is_recipe:
+            reject_reason = ai_result.reason or "AI menandakan kandungan bukan resepi"
+        elif ai_result.confidence < settings.ai_min_confidence:
+            threshold_reason = (
+                f"Keyakinan AI {ai_result.confidence:.2f} di bawah ambang "
+                f"{settings.ai_min_confidence:.2f}"
+            )
+            if ai_result.reason:
+                threshold_reason = f"{threshold_reason}: {ai_result.reason}"
+            reject_reason = threshold_reason
+
+        if reject_reason:
+            report.rejected.append(
+                RejectedItem(
+                    shortcode=shortcode,
+                    title=ai_result.title,
+                    confidence=ai_result.confidence,
+                    reason=reject_reason,
+                )
+            )
+            logger.info("Rejected %s: %s", shortcode, reject_reason)
+            if not dry_run:
+                state.mark_rejected(
+                    shortcode,
+                    digest,
+                    reject_reason,
+                    now=now_iso,
+                    kind="ingest",
+                    confidence=ai_result.confidence,
+                )
+                state_store.save(state)
+            continue
+
+        image_bytes = post.image_bytes
+        if image_bytes is None:
+            try:
+                image_bytes = source.fetch_image(post)
+            except Exception as exc:  # pragma: no cover - defensive around network
+                logger.warning("Image fetch error for %s: %s", shortcode, exc)
+                image_bytes = None
+
+        stored: StoredMedia
+        if image_bytes is None:
+            if not dry_run:
+                message = f"{shortcode}: no image bytes available; skipping for retry"
+                logger.error(message)
+                report.errors.append(message)
+                continue
+            if hasattr(media_store, "plan"):
+                stored = media_store.plan(shortcode)
+            else:
+                key = build_image_key(shortcode)
+                stored = StoredMedia(
+                    key=key,
+                    url=build_public_url(settings.public_media_url, key),
+                    content=b"",
+                    uploaded=False,
+                )
+        else:
+            try:
+                stored = media_store.upload(shortcode, image_bytes)
+            except Exception as exc:
+                message = f"{shortcode}: media upload failed: {exc}"
+                logger.error(message)
+                report.errors.append(message)
+                continue
+
+        recipe = build_candidate_recipe(
+            shortcode=shortcode,
+            caption=caption,
+            ai_result=ai_result,
+            thumbnail_url=stored.url,
+            created_at=post.date_utc,
+        )
+        item = ReviewItem(
+            shortcode=shortcode,
+            title=recipe.title,
+            thumbnail_url=recipe.thumbnailUrl,
+            categories=list(recipe.categories),
+            ingredients=list(recipe.ingredients),
+            confidence=ai_result.confidence,
+            reason=ai_result.reason,
+            post_url=recipe.postUrl,
+        )
+        report.candidates.append(recipe)
+        report.candidate_items.append(item)
+        candidate_digests[shortcode] = digest
+        logger.info(
+            "%s %s -> %s (%s)",
+            "Would add" if dry_run else "Prepared",
+            shortcode,
+            recipe.title,
+            ", ".join(recipe.categories) or "no category",
+        )
+
+    if report.candidates:
+        new_recipes = report.candidates + recipes
+        new_content = serialize_recipes(new_recipes)
+        data_path = _data_path_for_pr(settings)
+        pr_title = f"feat(pipeline): add {len(report.candidates)} candidate recipe(s)"
+        pr_body = build_ingest_pr_body(
+            report.candidate_items,
+            profile=settings.ig_profile,
+            data_file=data_path,
+        )
+        branch = build_review_branch(
+            settings.github_review_branch_prefix, "ingest", new_content, now_dt
+        )
+        report.pr_title = pr_title
+        report.pr_body = pr_body
+        report.branch = branch
+
+        if dry_run:
+            report.planned_content = new_content
+        else:
+            result = publisher.open_review_pr(
+                base_branch=settings.github_base_branch,
+                branch_name=branch,
+                commit_message=pr_title,
+                pr_title=pr_title,
+                pr_body=pr_body,
+                files={data_path: new_content},
+            )
+            report.pull_request = result
+            for recipe in report.candidates:
+                state.mark_pr_opened(
+                    recipe.id,
+                    candidate_digests[recipe.id],
+                    pr_url=result.html_url,
+                    branch=result.branch,
+                    kind="ingest",
+                    now=now_iso,
+                )
+            state_store.save(state)
+            logger.info("Opened review PR #%s: %s", result.number, result.html_url)
+
+    return report
+
+
+def run_enrich_existing(
+    settings: Settings,
+    *,
+    dry_run: bool = False,
+    limit: int | None = None,
+    ai: Any | None = None,
+    publisher: ReviewPublisher | None = None,
+    state_store: StateStore | None = None,
+    now: datetime | None = None,
+    logger: logging.Logger | None = None,
+) -> EnrichReport:
+    logger = logger or logging.getLogger("resepika_pipeline")
+    now_dt, now_iso = _iso_now(now)
+
+    recipes = load_recipes(settings.data_file)
+    category_definitions = load_category_definitions(settings.categories_file)
+    state_store = state_store or StateStore(settings.state_dir)
+    state = state_store.load()
+
+    ai_client, _, publisher = _build_live_inputs(
+        settings,
+        category_definitions=category_definitions,
+        dry_run=dry_run,
+        ai=ai,
+        media=None,
+        publisher=publisher,
+        need_media=False,
+    )
+
+    limit_value = settings.enrich_limit if limit is None else limit
+    max_items = limit_value if limit_value and limit_value > 0 else None
+
+    report = EnrichReport(dry_run=dry_run)
+    changed: dict[str, Recipe] = {}
+    changed_digests: dict[str, str] = {}
+    changed_order: list[str] = []
+    considered = 0
+
+    for recipe in recipes:
+        needs_title = not recipe.title.strip()
+        needs_categories = not recipe.categories
+        needs_ingredients = not recipe.ingredients
+        if not (needs_title or needs_categories or needs_ingredients):
+            continue
+        caption = recipe.caption.strip()
+        if not caption:
+            report.skipped.append(("empty_caption", recipe.id))
+            continue
+        digest = compute_caption_hash(caption)
+        if state.is_processed(recipe.id, digest):
+            report.skipped.append(("state", recipe.id))
+            continue
+
+        if max_items is not None and considered >= max_items:
+            break
+        considered += 1
+
+        ai_result = _resolve_cached_ai(
+            state, recipe.id, caption, category_definitions, logger
+        )
+        if ai_result is None:
+            try:
+                ai_result = ai_client.triage(
+                    caption, shortcode=recipe.id, existing_title=recipe.title
+                )
+            except AIError as exc:
+                message = f"{recipe.id}: AI enrichment failed: {exc}"
+                logger.error(message)
+                report.errors.append(message)
+                continue
+            state.put_ai(recipe.id, caption, ai_result.to_dict(), now=now_iso)
+            _save_live(state_store, state, dry_run)
+
+        reject_reason = None
+        if not ai_result.is_recipe:
+            reject_reason = ai_result.reason or "AI menandakan kandungan bukan resepi"
+        elif ai_result.confidence < settings.ai_min_confidence:
+            threshold_reason = (
+                f"Keyakinan AI {ai_result.confidence:.2f} di bawah ambang "
+                f"{settings.ai_min_confidence:.2f}"
+            )
+            if ai_result.reason:
+                threshold_reason = f"{threshold_reason}: {ai_result.reason}"
+            reject_reason = threshold_reason
+
+        if reject_reason:
+            report.rejected.append(
+                RejectedItem(
+                    shortcode=recipe.id,
+                    title=recipe.title,
+                    confidence=ai_result.confidence,
+                    reason=reject_reason,
+                )
+            )
+            if not dry_run:
+                state.mark_rejected(
+                    recipe.id,
+                    digest,
+                    reject_reason,
+                    now=now_iso,
+                    kind="enrich",
+                    confidence=ai_result.confidence,
+                )
+                state_store.save(state)
+            continue
+
+        new_title = recipe.title if recipe.title.strip() else ai_result.title
+        new_categories = (
+            list(recipe.categories)
+            if recipe.categories
+            else list(ai_result.meal_categories)
+        )
+        new_ingredients = (
+            list(recipe.ingredients)
+            if recipe.ingredients
+            else list(ai_result.ingredients)
+        )
+        if (
+            new_title == recipe.title
+            and new_categories == recipe.categories
+            and new_ingredients == recipe.ingredients
+        ):
+            reject_reason = "AI tidak menghasilkan kategori atau gredien baharu"
+            report.rejected.append(
+                RejectedItem(
+                    shortcode=recipe.id,
+                    title=recipe.title,
+                    confidence=ai_result.confidence,
+                    reason=reject_reason,
+                )
+            )
+            if not dry_run:
+                state.mark_rejected(
+                    recipe.id,
+                    digest,
+                    reject_reason,
+                    now=now_iso,
+                    kind="enrich",
+                    confidence=ai_result.confidence,
+                )
+                state_store.save(state)
+            continue
+
+        updated = replace(
+            recipe,
+            title=new_title,
+            categories=new_categories,
+            ingredients=new_ingredients,
+        )
+        changed[recipe.id] = updated
+        changed_digests[recipe.id] = digest
+        changed_order.append(recipe.id)
+        report.items.append(
+            ReviewItem(
+                shortcode=recipe.id,
+                title=updated.title,
+                thumbnail_url=updated.thumbnailUrl,
+                categories=list(updated.categories),
+                ingredients=list(updated.ingredients),
+                confidence=ai_result.confidence,
+                reason=ai_result.reason,
+                post_url=updated.postUrl,
+            )
+        )
+        logger.info(
+            "%s %s -> categories=%s ingredients=%d",
+            "Would enrich" if dry_run else "Prepared enrichment",
+            recipe.id,
+            ", ".join(updated.categories) or "-",
+            len(updated.ingredients),
+        )
+
+    report.updated_recipes = [changed[recipe_id] for recipe_id in changed_order]
+    if changed_order:
+        new_recipes = [changed.get(recipe.id, recipe) for recipe in recipes]
+        new_content = serialize_recipes(new_recipes)
+        data_path = _data_path_for_pr(settings)
+        pr_title = f"chore(pipeline): enrich {len(changed_order)} existing recipe(s)"
+        pr_body = build_enrich_pr_body(report.items, data_file=data_path)
+        branch = build_review_branch(
+            settings.github_review_branch_prefix, "enrich", new_content, now_dt
+        )
+        report.pr_title = pr_title
+        report.pr_body = pr_body
+        report.branch = branch
+
+        if dry_run:
+            report.planned_content = new_content
+        else:
+            result = publisher.open_review_pr(
+                base_branch=settings.github_base_branch,
+                branch_name=branch,
+                commit_message=pr_title,
+                pr_title=pr_title,
+                pr_body=pr_body,
+                files={data_path: new_content},
+            )
+            report.pull_request = result
+            for recipe_id in changed_order:
+                state.mark_pr_opened(
+                    recipe_id,
+                    changed_digests[recipe_id],
+                    pr_url=result.html_url,
+                    branch=result.branch,
+                    kind="enrich",
+                    now=now_iso,
+                )
+            state_store.save(state)
+            logger.info("Opened enrichment PR #%s: %s", result.number, result.html_url)
+
+    return report

@@ -1,0 +1,101 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from resepika_pipeline.config import ConfigError, Settings
+
+
+class ConfigTests(unittest.TestCase):
+    def test_defaults(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            settings = Settings.from_env(env={}, repo_root=root)
+            self.assertEqual(settings.data_file, root / "data" / "recipes.json")
+            self.assertEqual(settings.categories_file, root / "data" / "categories.json")
+            self.assertEqual(settings.state_dir, root / ".pipeline-state")
+            self.assertEqual(settings.ig_profile, "khairulaming")
+            self.assertEqual(settings.ig_max_posts, 20)
+            self.assertEqual(settings.ig_session_file, root / ".pipeline-state" / "instagram-session")
+            self.assertEqual(settings.ai_model, "opencode-go/deepseek-v4.1-flash")
+            self.assertEqual(settings.ai_base_url, "https://opencode.ai/go/v1")
+            self.assertEqual(settings.public_media_url, "https://storage.resepika.com")
+            self.assertEqual(settings.media_region, "auto")
+            self.assertEqual(settings.github_repository, "afrieirham/resepika")
+            self.assertEqual(settings.github_base_branch, "main")
+            self.assertEqual(settings.github_review_branch_prefix, "pipeline")
+            self.assertEqual(settings.enrich_limit, 25)
+
+    def test_env_overrides_and_s3_aliases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = {
+                "STATE_DIR": "var/state",
+                "IG_PROFILE": "chef",
+                "IG_SESSION_FILE": "var/session",
+                "IG_MAX_POSTS": "5",
+                "AI_BASE_URL": "https://ai.example/v1",
+                "AI_API_KEY": "key",
+                "AI_MODEL": "custom/model",
+                "AI_TIMEOUT_SECONDS": "12.5",
+                "AI_MAX_ATTEMPTS": "4",
+                "AI_BACKOFF_BASE_SECONDS": "0.25",
+                "AI_MIN_RECIPE_CONFIDENCE": "0.7",
+                "S3_ENDPOINT_URL": "https://s3.example",
+                "S3_ACCESS_KEY_ID": "access",
+                "S3_SECRET_ACCESS_KEY": "secret",
+                "S3_BUCKET": "bucket",
+                "S3_REGION": "auto",
+                "PUBLIC_MEDIA_URL": "https://cdn.example/",
+                "THUMBNAIL_MAX_SIZE": "800",
+                "THUMBNAIL_JPEG_QUALITY": "75",
+                "GITHUB_TOKEN": "ghp_test",
+                "GITHUB_REPOSITORY": "owner/repo",
+                "GITHUB_BASE_BRANCH": "main",
+                "GITHUB_REVIEW_BRANCH_PREFIX": "review",
+                "ENRICH_LIMIT": "10",
+            }
+            settings = Settings.from_env(env=env, repo_root=root)
+            self.assertEqual(settings.state_dir, root / "var" / "state")
+            self.assertEqual(settings.ig_session_file, root / "var" / "session")
+            self.assertEqual(settings.ig_profile, "chef")
+            self.assertEqual(settings.ig_max_posts, 5)
+            self.assertEqual(settings.ai_model, "custom/model")
+            self.assertEqual(settings.ai_timeout_seconds, 12.5)
+            self.assertEqual(settings.ai_max_attempts, 4)
+            self.assertEqual(settings.ai_backoff_base, 0.25)
+            self.assertEqual(settings.ai_min_confidence, 0.7)
+            self.assertEqual(settings.media_endpoint_url, "https://s3.example")
+            self.assertEqual(settings.media_access_key_id, "access")
+            self.assertEqual(settings.media_secret_access_key, "secret")
+            self.assertEqual(settings.media_bucket, "bucket")
+            self.assertEqual(settings.public_media_url, "https://cdn.example/")
+            self.assertEqual(settings.thumbnail_max_size, 800)
+            self.assertEqual(settings.thumbnail_jpeg_quality, 75)
+            self.assertEqual(settings.github_token, "ghp_test")
+            self.assertEqual(settings.github_repository, "owner/repo")
+            self.assertEqual(settings.github_review_branch_prefix, "review")
+            self.assertEqual(settings.enrich_limit, 10)
+            settings.require_live_config()
+
+    def test_live_config_lists_missing_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings.from_env(env={}, repo_root=Path(tmp))
+            with self.assertRaises(ConfigError) as ctx:
+                settings.require_live_config()
+            message = str(ctx.exception)
+            for name in (
+                "AI_API_KEY",
+                "R2_ENDPOINT_URL",
+                "R2_ACCESS_KEY_ID",
+                "R2_SECRET_ACCESS_KEY",
+                "GITHUB_TOKEN",
+            ):
+                self.assertIn(name, message)
+
+            with self.assertRaises(ConfigError) as ctx:
+                Settings.from_env(env={"IG_MAX_POSTS": "abc"}, repo_root=Path(tmp))
+            self.assertIn("IG_MAX_POSTS", str(ctx.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

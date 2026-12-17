@@ -1,0 +1,269 @@
+import json
+import unittest
+
+from resepika_pipeline.ai import (
+    AIClient,
+    AIClientError,
+    AIResponseError,
+    AITransportError,
+    extract_json_object,
+    normalize_categories,
+    normalize_ingredients,
+    validate_ai_result,
+)
+
+from _support import CATEGORIES_PATH
+from resepika_pipeline.models import load_category_definitions
+
+
+def ai_response(content: str) -> dict:
+    return {"choices": [{"message": {"content": content}}]}
+
+
+VALID_PAYLOAD = {
+    "is_recipe": True,
+    "confidence": 0.87,
+    "reason": "Kapsyen ada bahan dan langkah.",
+    "title": "Nasi Ayam",
+    "meal_categories": ["main"],
+    "ingredients": ["1 ekor ayam", "2 cawan beras"],
+}
+
+
+class JsonParsingTests(unittest.TestCase):
+    def test_parses_plain_json(self):
+        self.assertEqual(extract_json_object('{"a": 1}'), {"a": 1})
+
+    def test_parses_fenced_json_with_prose(self):
+        text = 'Berikut keputusan:\n```json\n{"is_recipe": true}\n```\nSelesai.'
+        self.assertEqual(extract_json_object(text), {"is_recipe": True})
+
+    def test_parses_prose_around_object(self):
+        text = 'Keputusan: {"is_recipe": false, "confidence": 0.1} itu sahaja.'
+        self.assertEqual(
+            extract_json_object(text), {"is_recipe": False, "confidence": 0.1}
+        )
+
+    def test_repairs_trailing_commas_and_smart_quotes(self):
+        text = '{“is_recipe”: true, “title”: “Kek”,}'
+        self.assertEqual(
+            extract_json_object(text), {"is_recipe": True, "title": "Kek"}
+        )
+
+    def test_single_quoted_dict_fallback(self):
+        text = "{'is_recipe': False, 'reason': 'promo'}"
+        self.assertEqual(
+            extract_json_object(text), {"is_recipe": False, "reason": "promo"}
+        )
+
+    def test_invalid_or_empty_raises(self):
+        with self.assertRaises(AIResponseError):
+            extract_json_object("")
+        with self.assertRaises(AIResponseError):
+            extract_json_object("not json at all")
+        with self.assertRaises(AIResponseError):
+            extract_json_object("[1, 2, 3]")
+
+
+class ValidationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.definitions = load_category_definitions(CATEGORIES_PATH)
+
+    def test_category_validation_uses_controlled_ids_and_labels(self):
+        categories = normalize_categories(
+            ["Main", "Sarapan", "main", "unknown", "drink", "Minuman", 42, ""],
+            self.definitions,
+        )
+        self.assertEqual(categories, ["main", "breakfast", "drink"])
+
+    def test_normalize_categories_accepts_comma_string(self):
+        self.assertEqual(
+            normalize_categories("dessert, snack, nonsense", self.definitions),
+            ["dessert", "snack"],
+        )
+        with self.assertRaises(AIResponseError):
+            normalize_categories({"id": "main"}, self.definitions)
+
+    def test_ingredient_normalization_strips_bullets_and_dedupes(self):
+        ingredients = normalize_ingredients(
+            ["- 1 ekor ayam", "1 ekor ayam", "2) cawan beras", "  ", "Garam  ", "garam"]
+        )
+        self.assertEqual(ingredients, ["1 ekor ayam", "cawan beras", "Garam"])
+        self.assertEqual(normalize_ingredients("gula\n\ntelur"), ["gula", "telur"])
+        with self.assertRaises(AIResponseError):
+            normalize_ingredients(123)
+
+    def test_validate_result_normalizes_and_clamps(self):
+        payload = {
+            "is_recipe": "true",
+            "confidence": 1.8,
+            "reason": "  ada\nbahan  ",
+            "title": "  Nasi   Ayam ",
+            "meal_categories": ["Main", "unknown", "main"],
+            "ingredients": ["- 1 ekor ayam", "1 ekor ayam"],
+        }
+        result = validate_ai_result(payload, self.definitions)
+        self.assertTrue(result.is_recipe)
+        self.assertEqual(result.confidence, 1.0)
+        self.assertEqual(result.reason, "ada bahan")
+        self.assertEqual(result.title, "Nasi Ayam")
+        self.assertEqual(result.meal_categories, ["main"])
+        self.assertEqual(result.ingredients, ["1 ekor ayam"])
+
+    def test_validate_rejects_invalid_structures(self):
+        base = dict(VALID_PAYLOAD)
+        with self.assertRaises(AIResponseError):
+            validate_ai_result({k: v for k, v in base.items() if k != "is_recipe"}, self.definitions)
+        with self.assertRaises(AIResponseError):
+            validate_ai_result({**base, "is_recipe": "maybe"}, self.definitions)
+        with self.assertRaises(AIResponseError):
+            validate_ai_result({**base, "confidence": "high"}, self.definitions)
+        with self.assertRaises(AIResponseError):
+            validate_ai_result({**base, "title": "   "}, self.definitions)
+        with self.assertRaises(AIResponseError):
+            validate_ai_result([], self.definitions)
+
+    def test_non_recipe_does_not_require_title(self):
+        result = validate_ai_result(
+            {
+                "is_recipe": False,
+                "confidence": 0.1,
+                "reason": "promo",
+                "title": "",
+                "meal_categories": [],
+                "ingredients": [],
+            },
+            self.definitions,
+        )
+        self.assertFalse(result.is_recipe)
+        self.assertEqual(result.title, "")
+
+
+class AIClientTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.definitions = load_category_definitions(CATEGORIES_PATH)
+
+    def make_client(self, transport, *, max_attempts=3, sleep_calls=None, backoff=0.5):
+        return AIClient(
+            base_url="https://ai.test/v1",
+            api_key="test-key",
+            model="opencode-go/deepseek-v4.1-flash",
+            category_definitions=self.definitions,
+            max_attempts=max_attempts,
+            backoff_base=backoff,
+            transport=transport,
+            sleep_fn=(sleep_calls.append if sleep_calls is not None else lambda _: None),
+        )
+
+    def test_endpoint_normalization_and_required_key(self):
+        client = self.make_client(lambda *a: {})
+        self.assertEqual(client.endpoint, "https://ai.test/v1/chat/completions")
+        full = AIClient(
+            base_url="https://ai.test/v1/chat/completions",
+            api_key="k",
+            model="m",
+            category_definitions=self.definitions,
+        )
+        self.assertEqual(full.endpoint, "https://ai.test/v1/chat/completions")
+        with self.assertRaises(AIClientError):
+            AIClient(
+                base_url="https://ai.test/v1",
+                api_key="",
+                model="m",
+                category_definitions=self.definitions,
+            )
+
+    def test_retries_invalid_json_with_repair_prompt_and_backoff(self):
+        responses = [
+            ai_response("maaf, ini bukan json"),
+            ai_response("```json\n" + json.dumps(VALID_PAYLOAD) + "\n```"),
+        ]
+        calls = []
+        sleeps = []
+
+        def transport(url, headers, payload, timeout):
+            calls.append((url, headers, payload, timeout))
+            return responses[len(calls) - 1]
+
+        client = self.make_client(transport, sleep_calls=sleeps, backoff=0.5)
+        result = client.triage("Resepi nasi ayam...", shortcode="SC1")
+        self.assertEqual(result.title, "Nasi Ayam")
+        self.assertEqual(result.meal_categories, ["main"])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(sleeps, [0.5])
+        url, headers, payload, timeout = calls[0]
+        self.assertEqual(url, "https://ai.test/v1/chat/completions")
+        self.assertEqual(headers["Authorization"], "Bearer test-key")
+        self.assertEqual(payload["model"], "opencode-go/deepseek-v4.1-flash")
+        self.assertEqual(payload["temperature"], 0)
+        self.assertEqual(payload["response_format"], {"type": "json_object"})
+        self.assertEqual(len(payload["messages"]), 2)
+        second_messages = calls[1][2]["messages"]
+        self.assertEqual(len(second_messages), 4)
+        self.assertEqual(second_messages[2]["role"], "assistant")
+        self.assertIn("invalid", second_messages[3]["content"])
+        self.assertEqual(timeout, 60.0)
+
+    def test_retries_transient_http_error_then_succeeds(self):
+        attempts = {"count": 0}
+        sleeps = []
+
+        def transport(url, headers, payload, timeout):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise AITransportError(503, "busy")
+            return ai_response(json.dumps(VALID_PAYLOAD))
+
+        client = self.make_client(transport, sleep_calls=sleeps, backoff=0.25)
+        result = client.triage("caption")
+        self.assertEqual(result.title, "Nasi Ayam")
+        self.assertEqual(attempts["count"], 2)
+        self.assertEqual(sleeps, [0.25])
+
+    def test_non_retryable_http_error_fails_fast(self):
+        calls = []
+        sleeps = []
+
+        def transport(url, headers, payload, timeout):
+            calls.append(1)
+            raise AITransportError(400, "bad request")
+
+        client = self.make_client(transport, sleep_calls=sleeps, backoff=0.5)
+        with self.assertRaises(AIClientError):
+            client.triage("caption")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(sleeps, [])
+
+    def test_exhausts_validation_attempts(self):
+        calls = []
+        sleeps = []
+
+        def transport(url, headers, payload, timeout):
+            calls.append(1)
+            return ai_response("{}")
+
+        client = self.make_client(
+            transport, max_attempts=2, sleep_calls=sleeps, backoff=0.25
+        )
+        with self.assertRaises(AIClientError):
+            client.triage("caption")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(sleeps, [0.25])
+
+    def test_missing_choices_is_retryable(self):
+        responses = [{"unexpected": True}, ai_response(json.dumps(VALID_PAYLOAD))]
+        calls = []
+
+        def transport(url, headers, payload, timeout):
+            calls.append(1)
+            return responses[len(calls) - 1]
+
+        result = self.make_client(transport).triage("caption")
+        self.assertEqual(result.title, "Nasi Ayam")
+        self.assertEqual(len(calls), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

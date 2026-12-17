@@ -11,7 +11,6 @@ function List({ resepi, term }: { term: string; resepi: Resepi[] }) {
   const { onOpenPopunder } = useRedirectPopunder();
 
   useEffect(() => {
-    setLoading(true);
     const filtered = resepi.filter((item) => {
       const currentRecipe = item.title.toLowerCase();
       return currentRecipe.includes(searchTerm);
@@ -23,7 +22,7 @@ function List({ resepi, term }: { term: string; resepi: Resepi[] }) {
     }, 500);
 
     return () => clearTimeout(timeout);
-  }, [searchTerm]);
+  }, [searchTerm, resepi]);
 
   const affiliates = [
     {
@@ -58,7 +57,10 @@ function List({ resepi, term }: { term: string; resepi: Resepi[] }) {
         </h1>
         <input
           value={searchTerm}
-          onChange={(e) => setSearchTerm(e.target.value.toLocaleLowerCase())}
+          onChange={(e) => {
+            setSearchTerm(e.target.value.toLocaleLowerCase());
+            setLoading(true);
+          }}
           placeholder="Cari resepi..."
           className="border-input bg-background ring-offset-background placeholder:text-muted-foreground focus-visible:ring-ring mx-auto flex h-10 w-full max-w-sm rounded-md border px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
         />

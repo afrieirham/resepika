@@ -39,8 +39,10 @@ pipeline drops ids outside the controlled list.
 ## Meal categories (shared by TS and Python)
 
 [`data/categories.json`](../data/categories.json) is the single shared source
-for category ids and labels. It is imported by `src/lib/categories.ts` for UI
-chips/search and loaded by the Python pipeline to validate AI output.
+for category ids and labels. It is imported by `src/lib/categories.ts` and
+`src/lib/search.ts` for search/filter helpers (category filter UI is
+intentionally hidden for now pending later frontend work) and loaded by the
+Python pipeline to validate AI output.
 
 | Id          | Label          | Typical use                                              |
 | ----------- | -------------- | -------------------------------------------------------- |
@@ -60,10 +62,12 @@ file and will accept labels case-insensitively, mapping them to ids.
 - `src/lib/search.ts` builds a MiniSearch index over `title` (boost 4),
   `ingredients` (2), `categories` (2) and `caption` (1), with prefix + fuzzy
   (0.2) matching and AND-combined query terms. Input is debounced by 300 ms.
-- Category filter chips are driven by categories present in the loaded recipes;
-  the "Semua" control and a subtle "Kategori belum tersedia" note render while
-  the shipped data has no categories, and category chips appear automatically
-  once `enrich-existing`/ingestion populates them.
+- Category filter helpers remain in `src/lib/search.ts` (`getAvailableCategoryIds`,
+  `filterByCategories`, `hasSelectedCategory`) and category data stays indexed,
+  but category pills/chips and caption snippets are intentionally hidden from
+  `List.tsx` for now (deferred frontend work); the page keeps the original
+  `main` card/list layout while search continues to cover caption, ingredients
+  and categories.
 - `/[term]` static term routes still pre-render 49 term pages (the build
   reports 52/52 static pages generated including index/404) using the same
   initial query as before (`nasi-ayam` becomes `nasi ayam`).

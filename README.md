@@ -6,8 +6,8 @@ Koleksi resepi daripada akaun Instagram [@khairulaming](https://instagram.com/kh
 
 - 400+ resepi statik dalam [`data/recipes.json`](data/recipes.json) (dimigrasi daripada `src/data.ts` tanpa kehilangan tajuk, URL, thumbnail atau kapsyen).
 - Carian teks penuh di sisi klien menggunakan [MiniSearch](https://github.com/lucaong/minisearch) atas `title`, `caption`, `ingredients` dan `categories` — prefix + fuzzy, field boosting, input didebounce ~300ms.
-- Penapis kategori hidangan (chips multi-select + "Semua") yang dipacu oleh `data/categories.json`; "Semua" dan nota kecil "Kategori belum tersedia" dipaparkan apabila data resepi belum mempunyai kategori, dan chips kategori muncul selepas pipeline mengisi data.
-- Cuplikan kapsyen ringkas pada kad resepi; kapsyen penuh kekal dalam data dan boleh dicari.
+- Penapis kategori hidangan dan chips "Semua" **belum dipaparkan di UI buat masa ini** (ditangguhkan sehingga kerja frontend seterusnya); model data `categories`, `data/categories.json`, helper carian/penapis dan sokongan pipeline dikekalkan untuk kegunaan kemudian.
+- Cuplikan kapsyen pada kad resepi juga **tidak dipaparkan buat masa ini**; kapsyen penuh kekal dalam data dan masih diindeks oleh carian MiniSearch. Kad resepi kekal seperti susun atur asal `main`.
 - Laluan penapis statik `/[term]` (cth. `/nasi-ayam`) masih dijana sebagai halaman statik (49 laluan term; `pnpm build` melaporkan 52/52 halaman statik termasuk index/404) dengan carian MiniSearch yang sama.
 - Susun atur senarai, affiliate Shopee dan popunder sedia ada dikekalkan.
 - Pipeline ingestion Python (`pipeline/`) dengan AI triage, upload thumbnail ke R2/S3, gerbang semakan PR GitHub dan mod dry-run offline.

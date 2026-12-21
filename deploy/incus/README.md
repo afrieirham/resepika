@@ -143,17 +143,25 @@ never needs the session.
 
 ## 5. Install systemd units and enable the timer
 
-From the repository root on the Incus host:
+Inside the container, symlink the systemd units from the repo checkout into
+`/etc/systemd/system` (instead of copying them) so `git pull` updates the unit
+files in place:
 
 ```bash
-incus file push deploy/incus/resepika-pipeline.service \
-  resepika/etc/systemd/system/resepika-pipeline.service
-incus file push deploy/incus/resepika-pipeline.timer \
-  resepika/etc/systemd/system/resepika-pipeline.timer
-incus exec resepika -- systemctl daemon-reload
-incus exec resepika -- systemctl enable --now resepika-pipeline.timer
+incus exec resepika -- bash -lc '
+  ln -sf /root/resepika/repo/deploy/incus/resepika-pipeline.service /etc/systemd/system/resepika-pipeline.service &&
+  ln -sf /root/resepika/repo/deploy/incus/resepika-pipeline.timer /etc/systemd/system/resepika-pipeline.timer &&
+  systemctl daemon-reload &&
+  systemctl enable --now resepika-pipeline.timer
+'
 incus exec resepika -- systemctl list-timers resepika-pipeline.timer --no-pager
 ```
+
+Because the units are symlinked into the checkout, run
+`systemctl daemon-reload` (e.g.
+`incus exec resepika -- systemctl daemon-reload`) after
+`git -C /root/resepika/repo pull --ff-only origin main` changes the unit files
+so systemd picks up the updated definitions.
 
 The timer uses `Persistent=true`, so a missed run while the container was
 stopped is executed when it comes back.
@@ -197,7 +205,7 @@ incus exec resepika -- journalctl -u 'resepika-enrich-*' -n 100 --no-pager
 To update the pipeline code or units, pull the repo in `/root/resepika/repo`,
 reinstall dependencies if needed
 (`/root/resepika/repo/pipeline/.venv/bin/pip install -r /root/resepika/repo/pipeline/requirements.txt -e /root/resepika/repo/pipeline`),
-and run `systemctl daemon-reload` if units changed.
+and run `systemctl daemon-reload` if the symlinked unit files changed.
 
 ## 7. Review PR workflow (publication gate)
 

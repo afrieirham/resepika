@@ -316,7 +316,10 @@ class InstaloaderSource:
                 break
             scanned_raw += 1
             shortcode = require_shortcode(str(post.shortcode))
-            is_video = bool(getattr(post, "is_video", False))
+            try:
+                is_video = bool(getattr(post, "is_video", False))
+            except Exception:
+                is_video = False
             date_utc = _format_date_utc(getattr(post, "date_utc", None))
             if len(records) < CURSOR_FRONTIER_LIMIT:
                 records.append({"shortcode": shortcode, "date_utc": date_utc})

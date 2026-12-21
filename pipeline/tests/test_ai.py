@@ -206,6 +206,22 @@ class AIClientTests(unittest.TestCase):
                 category_definitions=self.definitions,
             )
 
+    def test_full_caption_reaches_ai_prompt_without_truncation(self):
+        caption = "Bahan: ayam\n" * 1000 + "SENTINEL_CAPTION_END"
+        self.assertGreater(len(caption), 8000)
+        calls = []
+
+        def transport(url, headers, payload, timeout):
+            calls.append(payload)
+            return ai_response(json.dumps(VALID_PAYLOAD))
+
+        result = self.make_client(transport).triage(caption, shortcode="LONG1")
+        self.assertEqual(result.title, "Nasi Ayam")
+        user_message = calls[0]["messages"][1]["content"]
+        self.assertIn(caption, user_message)
+        self.assertNotIn("caption truncated", user_message)
+        self.assertNotIn("[...", user_message)
+
     def test_retries_invalid_json_with_repair_prompt_and_backoff(self):
         responses = [
             ai_response("maaf, ini bukan json"),

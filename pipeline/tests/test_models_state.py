@@ -14,6 +14,7 @@ from resepika_pipeline.models import (
     load_category_definitions,
     load_recipes,
     recipe_id_from_post_url,
+    require_shortcode,
     serialize_recipes,
 )
 from resepika_pipeline.state import StateStore, PipelineState
@@ -86,6 +87,18 @@ class DataMigrationTests(unittest.TestCase):
         self.assertTrue(fallback_a.startswith("url-"))
         self.assertEqual(fallback_a, fallback_b)
         self.assertNotEqual(fallback_a, fallback_c)
+        for fake_instagram in (
+            "https://notinstagram.com/p/ABC/",
+            "https://instagram.com.evil.example/p/ABC/",
+            "https://example.com/instagram.com/p/ABC/",
+        ):
+            with self.subTest(url=fake_instagram):
+                self.assertTrue(
+                    recipe_id_from_post_url(fake_instagram).startswith("url-")
+                )
+        with self.assertRaises(DataValidationError):
+            require_shortcode("ABC\n")
+        self.assertEqual(require_shortcode("ABC_123-x"), "ABC_123-x")
 
     def test_recipe_validation_and_roundtrip(self):
         recipe = Recipe(

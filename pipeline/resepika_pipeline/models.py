@@ -6,13 +6,15 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 
-SHORTCODE_PATTERN = re.compile(
-    r"instagram\.com/(?:[^/\s]+/)?(?:p|reels?|tv)/([A-Za-z0-9_-]+)",
+INSTAGRAM_HOSTS = {"instagram.com", "www.instagram.com", "m.instagram.com"}
+INSTAGRAM_POST_PATH_PATTERN = re.compile(
+    r"^/(?:[^/]+/)?(?:p|reels?|tv)/([A-Za-z0-9_-]+)(?:/.*)?$",
     re.IGNORECASE,
 )
-SAFE_SHORTCODE_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
+SAFE_SHORTCODE_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
 RECIPE_FIELDS = (
     "id",
     "title",
@@ -31,15 +33,21 @@ class DataValidationError(ValueError):
 
 def recipe_id_from_post_url(post_url: str) -> str:
     """Return the Instagram shortcode, or a deterministic fallback id."""
-    match = SHORTCODE_PATTERN.search(post_url or "")
-    if match:
-        return match.group(1)
-    digest = hashlib.sha256((post_url or "").encode("utf-8")).hexdigest()[:12]
+    raw_url = post_url or ""
+    parsed = urlparse(raw_url.strip())
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme.lower() in {"http", "https"} and host in INSTAGRAM_HOSTS:
+        match = INSTAGRAM_POST_PATH_PATTERN.match(parsed.path)
+        if match:
+            return match.group(1)
+    digest = hashlib.sha256(raw_url.encode("utf-8")).hexdigest()[:12]
     return f"url-{digest}"
 
 
 def require_shortcode(shortcode: str) -> str:
-    if not isinstance(shortcode, str) or not SAFE_SHORTCODE_PATTERN.match(shortcode):
+    if not isinstance(shortcode, str) or not SAFE_SHORTCODE_PATTERN.fullmatch(
+        shortcode
+    ):
         raise DataValidationError(f"Invalid Instagram shortcode: {shortcode!r}")
     return shortcode
 

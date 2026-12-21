@@ -294,16 +294,13 @@ def _user_prompt(
     shortcode: str,
     existing_title: str | None = None,
 ) -> str:
-    limited = caption.strip()
-    if len(limited) > 8000:
-        limited = limited[:8000] + "\n[... caption truncated ...]"
     lines = []
     if shortcode:
         lines.append(f"Shortcode: {shortcode}")
     if existing_title:
         lines.append(f"Existing recipe title: {existing_title}")
     lines.append("Caption:")
-    lines.append(limited)
+    lines.append(caption)
     return "\n".join(lines)
 
 

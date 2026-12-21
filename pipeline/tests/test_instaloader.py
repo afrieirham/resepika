@@ -249,6 +249,24 @@ class InstaloaderSourceTests(unittest.TestCase):
                 self.assertEqual(len(raw_posts), 5)
                 self.assertIsNotNone(source.last_scan_cursor)
 
+    def test_missing_is_video_property_does_not_abort_feed(self):
+        class BrokenVideoPost:
+            shortcode = "BROKEN1"
+            caption = "Resepi tetap"
+            date_utc = datetime(2026, 1, 1, tzinfo=timezone.utc)
+            url = "https://cdn.test/cover.jpg"
+
+            @property
+            def is_video(self):
+                raise KeyError("is_video")
+
+        source, fake_module = self._source_for_posts([BrokenVideoPost()])
+        with mock.patch.dict(sys.modules, {"instaloader": fake_module}):
+            raw_posts = list(source.iter_posts())
+        self.assertEqual([post.shortcode for post in raw_posts], ["BROKEN1"])
+        self.assertFalse(raw_posts[0].is_video)
+        self.assertEqual(raw_posts[0].image_url, "https://cdn.test/cover.jpg")
+
     def test_fetch_image_refuses_video_url_and_non_image_response(self):
         source, _ = self._source_for_posts([], max_posts=None)
         with mock.patch(

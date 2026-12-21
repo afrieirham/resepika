@@ -91,6 +91,8 @@ compatible chat completions endpoint:
 
 Validation/repair rules:
 
+- The full caption is sent to the AI prompt without truncation (all caption
+  text is retained as the recipe signal).
 - Responses are extracted from plain JSON, fenced JSON or surrounding prose;
   trailing commas/smart quotes are repaired when possible; single-quoted
   dict-like output falls back to `ast.literal_eval`.

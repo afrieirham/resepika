@@ -208,6 +208,12 @@ reinstall dependencies if needed
 (`/root/resepika/repo/pipeline/.venv/bin/pip install -r /root/resepika/repo/pipeline/requirements.txt -e /root/resepika/repo/pipeline`),
 and run `systemctl daemon-reload` if the symlinked unit files changed.
 
+> The first live run with no cursor scans the full feed history and may take
+> longer than a normal incremental run; the unit currently has
+> `TimeoutStartSec=900`. For a large initial backlog, raise that timeout or
+> run the first backfill manually with a suitable `IG_MAX_POSTS`/`--max-posts`
+> limit, then unset/raise the cap for a complete scan.
+
 ## 7. Review PR workflow (publication gate)
 
 1. The timer runs `resepika-pipeline ingest` as root. New image and video posts
@@ -215,10 +221,12 @@ and run `systemctl daemon-reload` if the symlinked unit files changed.
    with captions that are not already in `data/recipes.json` and not recorded in
    `/root/resepika/state/state.json` are sent to AI triage. An incremental
    cursor in `/root/resepika/state/state.json` (`ingest_cursor`) scans newest-first
-   only until the last successful boundary (pinned posts and deleted boundaries
-   handled; first run scans full history; cursor advances only after a clean
-   successful scan). `IG_MAX_POSTS`/`--max-posts` is only an optional
-   backfill/safety cap (`0`/unset = no cap).
+   only until the last successful boundary (pinned posts, deleted boundaries and
+   profile changes handled; first run scans full history; cursor advances after
+   a scan with no transient errors, while deterministic bad-media posts are
+   recorded rejected and transient errors retry from the previous boundary).
+   `IG_MAX_POSTS`/`--max-posts` is only an optional safety/backfill cap
+   (`0`/unset = no cap); a capped partial scan does not advance the cursor.
 2. Obvious non-recipes/low-confidence posts are recorded as `rejected` in
    `/root/resepika/state/state.json`; they are skipped on future runs.
 3. Accepted posts get an optimized JPEG thumbnail uploaded to

@@ -46,6 +46,7 @@ from .models import (
 from .state import StateStore
 from .storage import (
     DryRunMediaStore,
+    ImageDependencyError,
     ImageProcessingError,
     MediaUploader,
     StoredMedia,
@@ -70,6 +71,7 @@ class IngestReport:
     candidates: list[Recipe] = field(default_factory=list)
     candidate_items: list[ReviewItem] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    transient_errors: list[str] = field(default_factory=list)
     pr_title: str | None = None
     pr_body: str | None = None
     branch: str | None = None
@@ -458,6 +460,7 @@ def _run_ingest_inner(
                 message = f"{shortcode}: AI triage failed: {exc}"
                 logger.error(message)
                 report.errors.append(message)
+                report.transient_errors.append(message)
                 continue
             state.put_ai(shortcode, caption, ai_result.to_dict(), now=now_iso)
             _save_live(state_store, state, dry_run)
@@ -524,6 +527,7 @@ def _run_ingest_inner(
                 message = f"{shortcode}: cover/image fetch failed: {exc}"
                 logger.warning(message)
                 report.errors.append(message)
+                report.transient_errors.append(message)
                 continue
         stored: StoredMedia
         if image_bytes is None:
@@ -561,6 +565,12 @@ def _run_ingest_inner(
         else:
             try:
                 stored = media_store.upload(shortcode, image_bytes)
+            except ImageDependencyError as exc:
+                message = f"{shortcode}: image processor unavailable: {exc}"
+                logger.error(message)
+                report.errors.append(message)
+                report.transient_errors.append(message)
+                continue
             except ImageProcessingError as exc:
                 message = f"{shortcode}: media image invalid: {exc}"
                 logger.error(message)
@@ -580,6 +590,7 @@ def _run_ingest_inner(
                 message = f"{shortcode}: media upload failed: {exc}"
                 logger.error(message)
                 report.errors.append(message)
+                report.transient_errors.append(message)
                 continue
 
         recipe = build_candidate_recipe(
@@ -730,7 +741,7 @@ def _run_ingest_inner(
                     "Opened review PR #%s: %s", result.number, result.html_url
                 )
 
-    if not dry_run and not report.errors:
+    if not dry_run and not report.transient_errors:
         scan_cursor = getattr(source, "last_scan_cursor", None)
         if isinstance(scan_cursor, dict):
             state.ingest_cursor = {

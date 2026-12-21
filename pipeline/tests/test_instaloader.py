@@ -328,6 +328,44 @@ class InstaloaderSourceTests(unittest.TestCase):
         self.assertEqual([post.shortcode for post in raw_posts], ["NEW"])
         self.assertEqual(source.last_scan_cursor["boundary_shortcode"], "NEW")
 
+    def test_new_pinned_post_newer_than_boundary_is_yielded(self):
+        posts = [
+            FakePost(
+                "PINNEW",
+                "New pinned post",
+                date_utc=datetime(2026, 5, 2, tzinfo=timezone.utc),
+                url="https://cdn.test/pinnew.jpg",
+            ),
+            FakePost(
+                "NEWER",
+                "Newer post",
+                date_utc=datetime(2026, 5, 3, tzinfo=timezone.utc),
+                url="https://cdn.test/newer.jpg",
+            ),
+            FakePost(
+                "BOUND",
+                "Boundary",
+                date_utc=datetime(2026, 5, 1, tzinfo=timezone.utc),
+                url="https://cdn.test/bound.jpg",
+            ),
+        ]
+        source, fake_module = self._source_for_posts(posts)
+        cursor = {
+            "boundary_shortcode": "BOUND",
+            "boundary_date_utc": "2026-05-01T00:00:00Z",
+            "frontier_shortcodes": ["BOUND"],
+            "pinned_shortcodes": [],
+            "profile": "khairulaming",
+        }
+        with mock.patch.dict(sys.modules, {"instaloader": fake_module}):
+            raw_posts = list(source.iter_posts(cursor=cursor))
+        self.assertEqual(
+            [post.shortcode for post in raw_posts], ["PINNEW", "NEWER"]
+        )
+        new_cursor = source.last_scan_cursor
+        self.assertEqual(new_cursor["boundary_shortcode"], "NEWER")
+        self.assertNotIn("PINNEW", new_cursor["pinned_shortcodes"])
+
     def test_cursor_is_ignored_when_profile_changes(self):
         posts = [
             FakePost(
@@ -452,22 +490,26 @@ class InstaloaderSourceTests(unittest.TestCase):
             "2026-05-01T00:00:00Z",
         )
 
-    def test_pinned_post_with_broken_is_video_does_not_abort_feed(self):
-        class BrokenVideoPost:
+    def test_broken_date_and_video_properties_do_not_abort_feed(self):
+        class BrokenPost:
             shortcode = "BROKEN1"
             caption = "Resepi tetap"
-            date_utc = datetime(2026, 1, 1, tzinfo=timezone.utc)
             url = "https://cdn.test/cover.jpg"
 
             @property
             def is_video(self):
                 raise KeyError("is_video")
 
-        source, fake_module = self._source_for_posts([BrokenVideoPost()])
+            @property
+            def date_utc(self):
+                raise KeyError("date")
+
+        source, fake_module = self._source_for_posts([BrokenPost()])
         with mock.patch.dict(sys.modules, {"instaloader": fake_module}):
             raw_posts = list(source.iter_posts())
         self.assertEqual([post.shortcode for post in raw_posts], ["BROKEN1"])
         self.assertFalse(raw_posts[0].is_video)
+        self.assertIsNone(raw_posts[0].date_utc)
         self.assertEqual(raw_posts[0].image_url, "https://cdn.test/cover.jpg")
 
     def test_fetch_image_refuses_video_url_and_non_image_response(self):
@@ -541,6 +583,22 @@ class InstaloaderSourceTests(unittest.TestCase):
                 ),
                 b"webp-bytes",
             )
+
+        with mock.patch(
+            "resepika_pipeline.instaloader_source.read_limited",
+            side_effect=ValueError("Response exceeds limit"),
+        ):
+            with mock.patch(
+                "urllib.request.urlopen", return_value=ImageResponse()
+            ):
+                with self.assertRaises(CoverImageUnavailableError):
+                    source.fetch_image(
+                        RawPost(
+                            "VID4",
+                            "video",
+                            image_url="https://cdn.test/huge.webp",
+                        )
+                    )
 
     def test_video_posts_use_cover_image_url_with_fallback_and_mp4_guard(self):
         posts = [

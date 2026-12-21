@@ -86,6 +86,13 @@ def default_fixture_path() -> Path:
     return Path(__file__).resolve().parents[1] / "fixtures" / "sample_posts.json"
 
 
+def _post_date_utc(post: Any) -> str | None:
+    try:
+        return _format_date_utc(getattr(post, "date_utc", None))
+    except Exception:
+        return None
+
+
 def _format_date_utc(value: Any) -> str | None:
     if value is None:
         return None
@@ -370,11 +377,14 @@ class InstaloaderSource:
                 is_video = bool(getattr(post, "is_video", False))
             except Exception:
                 is_video = False
-            date_utc = _format_date_utc(getattr(post, "date_utc", None))
+            try:
+                date_utc = _post_date_utc(post)
+            except Exception:
+                date_utc = None
 
             lookahead_dates = []
             for look_post in pending:
-                look_date = _format_date_utc(getattr(look_post, "date_utc", None))
+                look_date = _post_date_utc(look_post)
                 if isinstance(look_date, str) and look_date:
                     lookahead_dates.append(look_date)
             is_out_of_order = bool(
@@ -382,19 +392,33 @@ class InstaloaderSource:
                 and date_utc
                 and any(later_date > date_utc for later_date in lookahead_dates)
             )
-            is_pinned = shortcode in pinned or is_out_of_order
+            is_old_pinned = has_cursor and (
+                shortcode in pinned
+                or (
+                    is_out_of_order
+                    and (
+                        boundary_date is None
+                        or (
+                            isinstance(date_utc, str)
+                            and isinstance(boundary_date, str)
+                            and date_utc <= boundary_date
+                        )
+                    )
+                )
+            )
             record = {
                 "shortcode": shortcode,
                 "date_utc": date_utc,
-                "pinned": is_pinned,
+                "pinned": is_old_pinned,
             }
             if len(records) < CURSOR_FRONTIER_LIMIT:
                 records.append(record)
 
             if has_cursor:
-                # Pinned/out-of-order old posts never define the boundary and
-                # must not stop the scan before newer posts below them.
-                if is_pinned:
+                # Old pinned/out-of-order posts older than the boundary never
+                # define the boundary and must not stop the scan before newer
+                # posts below them. Newer out-of-order posts are still yielded.
+                if is_old_pinned:
                     continue
                 if boundary_shortcode and shortcode == boundary_shortcode:
                     break
@@ -497,12 +521,18 @@ class InstaloaderSource:
                 "Unable to download thumbnail for %s: %s", post.shortcode, exc
             )
             return None
+        except ValueError as exc:
+            self.logger.warning(
+                "Cover image for %s is unusable/too large: %s", post.shortcode, exc
+            )
+            raise CoverImageUnavailableError(
+                f"cover image for {post.shortcode} is unusable: {exc}"
+            ) from exc
         except (
             urllib.error.URLError,
             http.client.HTTPException,
             TimeoutError,
             OSError,
-            ValueError,
         ) as exc:
             self.logger.warning("Unable to download thumbnail for %s: %s", post.shortcode, exc)
             return None

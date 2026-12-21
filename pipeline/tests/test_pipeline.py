@@ -16,6 +16,7 @@ from resepika_pipeline.models import (
 from resepika_pipeline.instaloader_source import RawPost
 from resepika_pipeline.pipeline import run_enrich_existing, run_ingest
 from resepika_pipeline.state import PipelineState, StateStore
+from resepika_pipeline.storage import ImageDependencyError
 
 from _support import (
     SAMPLE_FIXTURE_PATH,
@@ -692,9 +693,12 @@ class IngestPipelineTests(unittest.TestCase):
             )
             self.assertEqual(report.candidates, [])
             self.assertEqual(len(report.errors), 1)
+            self.assertEqual(report.transient_errors, [])
             state = state_store.load()
             self.assertEqual(state.decisions["NOCOVER"]["status"], "rejected")
-            self.assertNotIn("boundary_shortcode", state.ingest_cursor)
+            self.assertEqual(
+                state.ingest_cursor["boundary_shortcode"], "NOCOVER"
+            )
 
             source_retry = FakeSource([post], scan_cursor=new_cursor)
             report_retry = run_ingest(
@@ -712,6 +716,47 @@ class IngestPipelineTests(unittest.TestCase):
             self.assertEqual(
                 state_store.load().ingest_cursor["boundary_shortcode"], "NOCOVER"
             )
+
+    def test_image_dependency_error_is_transient_not_rejected(self):
+        class DependencyFailMedia(FakeMedia):
+            def upload(self, shortcode: str, image_bytes: bytes):
+                raise ImageDependencyError("Pillow missing")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, _ = make_repo_settings(Path(tmp), [make_recipe("OLD1")])
+            state_store = StateStore(settings.state_dir)
+            new_cursor = {
+                "boundary_shortcode": "DEP1",
+                "boundary_date_utc": "2026-01-02T00:00:00Z",
+                "frontier_shortcodes": ["DEP1"],
+                "pinned_shortcodes": [],
+            }
+            source = FakeSource(
+                [RawPost("DEP1", "Resepi baru", image_bytes=b"img")],
+                scan_cursor=new_cursor,
+            )
+            ai = FakeAI(
+                {
+                    "DEP1": AiResult(
+                        True, 0.9, "ok", "Resepi Baru", ["main"], ["ayam"]
+                    )
+                }
+            )
+            report = run_ingest(
+                settings,
+                source=source,
+                ai=ai,
+                media=DependencyFailMedia(),
+                publisher=FakePublisher(),
+                state_store=state_store,
+                now=NOW,
+                logger=null_logger(),
+            )
+            self.assertEqual(len(report.errors), 1)
+            self.assertEqual(len(report.transient_errors), 1)
+            state = state_store.load()
+            self.assertNotIn("DEP1", state.decisions)
+            self.assertNotIn("boundary_shortcode", state.ingest_cursor)
 
     def test_video_without_cover_image_records_error_and_no_candidate(self):
         with tempfile.TemporaryDirectory() as tmp:

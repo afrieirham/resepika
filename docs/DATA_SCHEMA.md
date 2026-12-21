@@ -139,16 +139,19 @@ container rootfs and backed up via Incus snapshots). `state.json`:
   deleted-boundary fallback), `pinned_shortcodes` (out-of-order/pinned top
   posts skipped instead of stopping early), `profile`, and
   `last_successful_scan_at`. `profile.get_posts()` is scanned newest-first and
-  stops at the saved boundary; pinned/old posts are skipped without stopping
-  early, a deleted boundary falls back to the known frontier/date, and the
-  cursor is only advanced after a fully successful scan with no per-post
-  errors (failed/partial runs resume via `seen`/`rejected` state and retry
-  unprocessed posts). Deterministic no-cover/video-URL/invalid-image failures
-  are persisted as `rejected` so they do not block the next scan; transient
-  fetch/AI/upload errors keep the cursor at the previous boundary so the next
-  run retries them. First run with no cursor scans full feed history unless
-  the explicit `IG_MAX_POSTS`/`--max-posts` cap is set (`0`/unset = no cap);
-  a capped partial scan does not advance the cursor.
+  stops at the saved boundary; pinned/out-of-order old posts are skipped
+  without stopping early, a deleted boundary falls back to the known
+  frontier/date (or yields old posts for normal state-skip gates if the whole
+  frontier is gone), and a cursor for a different `profile` is ignored/reset.
+  The cursor advances after a scan with no transient errors. Deterministic
+  no-cover/video-URL/invalid-image failures are persisted as `rejected` so the
+  cursor can still advance in the same scan; transient fetch/AI/upload errors
+  (including missing Pillow runtime dependency) keep the cursor at the previous
+  boundary so the next run retries them. First run with no cursor scans full
+  feed history unless the explicit `IG_MAX_POSTS`/`--max-posts` cap is set
+  (`0`/unset = no cap); a capped partial scan intentionally does not advance
+  the cursor (use the cap as a one-off safety limit and unset/raise it for a
+  complete backfill).
 
 The pipeline never pushes to `main`: it creates a content-addressed branch
 `pipeline/<ingest|enrich>-<content digest>` via the GitHub API, commits

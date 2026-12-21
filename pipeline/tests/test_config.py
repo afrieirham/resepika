@@ -83,6 +83,39 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(settings.enrich_limit, 10)
             settings.require_live_config()
 
+    def test_invalid_numeric_ranges_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            invalid = [
+                ("IG_MAX_POSTS", "0"),
+                ("AI_TIMEOUT_SECONDS", "0"),
+                ("AI_MAX_ATTEMPTS", "0"),
+                ("AI_BACKOFF_BASE_SECONDS", "-1"),
+                ("AI_MIN_RECIPE_CONFIDENCE", "-0.1"),
+                ("AI_MIN_RECIPE_CONFIDENCE", "1.1"),
+                ("THUMBNAIL_MAX_SIZE", "0"),
+                ("THUMBNAIL_JPEG_QUALITY", "0"),
+                ("THUMBNAIL_JPEG_QUALITY", "96"),
+                ("GITHUB_MAX_ATTEMPTS", "0"),
+                ("GITHUB_BACKOFF_BASE_SECONDS", "-1"),
+                ("ENRICH_LIMIT", "-5"),
+            ]
+            for name, value in invalid:
+                with self.subTest(name=name, value=value):
+                    with self.assertRaises(ConfigError):
+                        Settings.from_env(env={name: value}, repo_root=root)
+            valid = Settings.from_env(
+                env={
+                    "AI_MIN_RECIPE_CONFIDENCE": "1",
+                    "THUMBNAIL_JPEG_QUALITY": "95",
+                    "ENRICH_LIMIT": "0",
+                },
+                repo_root=root,
+            )
+            self.assertEqual(valid.ai_min_confidence, 1.0)
+            self.assertEqual(valid.thumbnail_jpeg_quality, 95)
+            self.assertEqual(valid.enrich_limit, 0)
+
     def test_live_config_lists_missing_env(self):
         with tempfile.TemporaryDirectory() as tmp:
             settings = Settings.from_env(env={}, repo_root=Path(tmp))

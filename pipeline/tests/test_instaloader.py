@@ -6,10 +6,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
+from resepika_pipeline.http_utils import read_limited
 from resepika_pipeline.instaloader_source import (
     FixtureSource,
     InstaloaderSource,
-    _read_limited,
     default_fixture_path,
 )
 
@@ -187,11 +187,11 @@ class InstaloaderSourceTests(unittest.TestCase):
                 return self.chunks.pop(0) if self.chunks else b""
 
         self.assertEqual(
-            _read_limited(ChunkedResponse([b"ab", b"cd", b"ef"]), 6, chunk_size=2),
+            read_limited(ChunkedResponse([b"ab", b"cd", b"ef"]), 6, chunk_size=2),
             b"abcdef",
         )
         with self.assertRaises(ValueError):
-            _read_limited(ChunkedResponse([b"abc", b"def"]), 5, chunk_size=3)
+            read_limited(ChunkedResponse([b"abc", b"def"]), 5, chunk_size=3)
 
     def test_fixture_source_rejects_invalid_shape(self):
         with tempfile.TemporaryDirectory() as tmp:

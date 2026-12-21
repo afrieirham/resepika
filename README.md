@@ -52,6 +52,7 @@ pnpm build       # production build and static export to out/
 pnpm start       # serve the exported out/ directory
 pnpm lint        # run ESLint
 pnpm typecheck   # run TypeScript checks (tsc --noEmit)
+pnpm audit --audit-level high  # check dependencies for known vulnerabilities
 pnpm format      # format files with Prettier
 ```
 

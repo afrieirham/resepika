@@ -114,7 +114,7 @@ class Settings:
             repo_root / ".pipeline-state",
         )
 
-        return cls(
+        settings = cls(
             repo_root=repo_root,
             data_file=_path(
                 _clean(env, "RESEPIKA_DATA_FILE"),
@@ -175,6 +175,67 @@ class Settings:
             github_backoff_base=_float(env, "GITHUB_BACKOFF_BASE_SECONDS", 0.5),
             enrich_limit=_int(env, "ENRICH_LIMIT", 25),
         )
+        settings.validate_ranges()
+        return settings
+
+    def validate_ranges(self) -> None:
+        checks = [
+            ("IG_MAX_POSTS", self.ig_max_posts, self.ig_max_posts >= 1, ">= 1"),
+            (
+                "AI_TIMEOUT_SECONDS",
+                self.ai_timeout_seconds,
+                self.ai_timeout_seconds > 0,
+                "> 0",
+            ),
+            (
+                "AI_MAX_ATTEMPTS",
+                self.ai_max_attempts,
+                self.ai_max_attempts >= 1,
+                ">= 1",
+            ),
+            (
+                "AI_BACKOFF_BASE_SECONDS",
+                self.ai_backoff_base,
+                self.ai_backoff_base >= 0,
+                ">= 0",
+            ),
+            (
+                "AI_MIN_RECIPE_CONFIDENCE",
+                self.ai_min_confidence,
+                0 <= self.ai_min_confidence <= 1,
+                "between 0 and 1",
+            ),
+            (
+                "THUMBNAIL_MAX_SIZE",
+                self.thumbnail_max_size,
+                self.thumbnail_max_size >= 1,
+                ">= 1",
+            ),
+            (
+                "THUMBNAIL_JPEG_QUALITY",
+                self.thumbnail_jpeg_quality,
+                1 <= self.thumbnail_jpeg_quality <= 95,
+                "between 1 and 95",
+            ),
+            (
+                "GITHUB_MAX_ATTEMPTS",
+                self.github_max_attempts,
+                self.github_max_attempts >= 1,
+                ">= 1",
+            ),
+            (
+                "GITHUB_BACKOFF_BASE_SECONDS",
+                self.github_backoff_base,
+                self.github_backoff_base >= 0,
+                ">= 0",
+            ),
+            ("ENRICH_LIMIT", self.enrich_limit, self.enrich_limit >= 0, ">= 0"),
+        ]
+        for name, value, valid, expectation in checks:
+            if not valid:
+                raise ConfigError(
+                    f"{name} must be {expectation}, got {value!r}"
+                )
 
     def require_live_config(
         self,

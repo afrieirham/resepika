@@ -567,6 +567,21 @@ class GitHubPublisherTests(unittest.TestCase):
         self.assertIn("Delete any rejected candidate", body)
         self.assertIn("`data/recipes.json`", body)
 
+    def test_pr_body_escapes_raw_html_from_ai_text_fields(self):
+        item = make_review_item(
+            "SC3",
+            title="<img src=x onerror=alert(1)> & special",
+            categories=["main"],
+            confidence=0.8,
+            reason="<b>bold</b> & <script>alert(1)</script>",
+        )
+        body = build_ingest_pr_body([item], profile="khairulaming")
+        self.assertNotIn("<img src=x onerror", body)
+        self.assertNotIn("<script>", body)
+        self.assertNotIn("<b>bold</b>", body)
+        self.assertIn("&lt;img src=x onerror=alert(1)&gt; &amp; special", body)
+        self.assertIn("&lt;b&gt;bold&lt;/b&gt; &amp; &lt;script&gt;", body)
+
     def test_enrich_pr_body_has_ingredients_and_manual_override_note(self):
         item = make_review_item(
             "SC2",

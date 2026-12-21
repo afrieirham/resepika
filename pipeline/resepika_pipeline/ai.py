@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import ast
 import json
+import math
 import re
 import time
 import urllib.error
 import urllib.request
 from typing import Any, Callable
 
+from .http_utils import read_limited
 from .models import AiResult
 
 
@@ -221,6 +223,8 @@ def validate_ai_result(
         confidence = float(raw_confidence)
     except (TypeError, ValueError) as exc:
         raise AIResponseError("confidence must be a number between 0 and 1") from exc
+    if not math.isfinite(confidence):
+        raise AIResponseError("confidence must be a finite number between 0 and 1")
     confidence = min(1.0, max(0.0, confidence))
 
     reason_raw = payload.get("reason", "")
@@ -319,11 +323,18 @@ def http_transport(
     request = urllib.request.Request(url, data=data, headers=headers, method="POST")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            body = response.read().decode("utf-8")
+            body = read_limited(response, 10 * 1024 * 1024).decode(
+                "utf-8", errors="replace"
+            )
     except urllib.error.HTTPError as exc:
-        error_body = exc.read().decode("utf-8", errors="replace")
+        try:
+            error_body = read_limited(exc, 256 * 1024).decode(
+                "utf-8", errors="replace"
+            )
+        except ValueError:
+            error_body = ""
         raise AITransportError(exc.code, error_body[:500]) from exc
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
         raise AITransportError(None, str(exc)) from exc
 
     try:

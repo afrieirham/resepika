@@ -107,7 +107,9 @@ def _apply_overrides(
     return replace(settings, **updates) if updates else settings
 
 
-def _print_ingest_report(report: IngestReport, out=print) -> None:
+def _print_ingest_report(
+    report: IngestReport, base_branch: str = "main", out=print
+) -> None:
     if report.dry_run:
         out(
             "[dry-run] No external network requests, uploads, PRs, data writes or "
@@ -145,7 +147,7 @@ def _print_ingest_report(report: IngestReport, out=print) -> None:
             )
         out(
             f"{'Planned' if report.dry_run else 'Opened'} review branch: "
-            f"{report.branch} -> main"
+            f"{report.branch} -> {base_branch}"
         )
         out(f"PR title: {report.pr_title}")
         if report.dry_run and report.pr_body:
@@ -155,7 +157,9 @@ def _print_ingest_report(report: IngestReport, out=print) -> None:
         out("No candidate additions would be proposed.")
 
 
-def _print_enrich_report(report: EnrichReport, out=print) -> None:
+def _print_enrich_report(
+    report: EnrichReport, base_branch: str = "main", out=print
+) -> None:
     if report.dry_run:
         out(
             "[dry-run] No external network requests, uploads, PRs, data writes or "
@@ -194,7 +198,7 @@ def _print_enrich_report(report: EnrichReport, out=print) -> None:
             )
         out(
             f"{'Planned' if report.dry_run else 'Opened'} review branch: "
-            f"{report.branch} -> main"
+            f"{report.branch} -> {base_branch}"
         )
         out(f"PR title: {report.pr_title}")
         if report.dry_run and report.pr_body:
@@ -226,7 +230,7 @@ def run_cli(
                 fixture_path=args.fixture,
                 logger=logger,
             )
-            _print_ingest_report(report, out)
+            _print_ingest_report(report, settings.github_base_branch, out)
             return 1 if report.errors else 0
 
         if args.command == "dry-run":
@@ -236,7 +240,7 @@ def run_cli(
                 fixture_path=args.fixture,
                 logger=logger,
             )
-            _print_ingest_report(report, out)
+            _print_ingest_report(report, settings.github_base_branch, out)
             return 1 if report.errors else 0
 
         if args.command == "enrich-existing":
@@ -246,7 +250,7 @@ def run_cli(
                 limit=args.limit,
                 logger=logger,
             )
-            _print_enrich_report(report, out)
+            _print_enrich_report(report, settings.github_base_branch, out)
             return 1 if report.errors else 0
     except (ConfigError, DataValidationError, GitHubAPIError, AIError) as exc:
         logger.error("%s", exc)

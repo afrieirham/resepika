@@ -1,10 +1,12 @@
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
 from resepika_pipeline.ai import AIClientError
+from resepika_pipeline.config import ConfigError
 from resepika_pipeline.models import (
     AiResult,
     caption_hash,
@@ -290,6 +292,124 @@ class IngestPipelineTests(unittest.TestCase):
                 [entry["id"] for entry in content], ["NEW1", "CONCURRENT", "OLD1"]
             )
             self.assertEqual(content[1]["title"], "Merged During Run")
+
+    def test_missing_fixture_image_records_error_even_in_dry_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, _ = make_repo_settings(Path(tmp), [make_recipe("OLD1")])
+            fixture = Path(tmp) / "fixture.json"
+            fixture.write_text(
+                json.dumps(
+                    [
+                        {
+                            "shortcode": "MISS1",
+                            "caption": "Ayam masak",
+                            "image_path": "missing.jpg",
+                            "ai_result": {
+                                "is_recipe": True,
+                                "confidence": 0.9,
+                                "reason": "ok",
+                                "title": "Ayam Masak",
+                                "meal_categories": ["main"],
+                                "ingredients": ["ayam"],
+                            },
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            report = run_ingest(
+                settings,
+                fixture_path=fixture,
+                now=NOW,
+                logger=null_logger(),
+            )
+            self.assertTrue(report.dry_run)
+            self.assertEqual(report.candidates, [])
+            self.assertEqual(len(report.errors), 1)
+            self.assertIn("MISS1", report.errors[0])
+            self.assertIn("image fetch failed", report.errors[0])
+
+    def test_data_file_outside_repo_fails_fast(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
+            settings, _ = make_repo_settings(Path(tmp), [make_recipe("OLD1")])
+            outside_file = Path(outside) / "recipes.json"
+            outside_file.write_text(
+                serialize_recipes([make_recipe("OLD1")]), encoding="utf-8"
+            )
+            bad_settings = replace(settings, data_file=outside_file)
+            source = FakeSource([RawPost("NEW1", "Resepi baru")])
+            ai = FakeAI(
+                {
+                    "NEW1": AiResult(
+                        True, 0.9, "ok", "Resepi Baru", ["main"], ["ayam"]
+                    )
+                }
+            )
+            with self.assertRaises(ConfigError):
+                run_ingest(
+                    bad_settings,
+                    dry_run=True,
+                    source=source,
+                    ai=ai,
+                    logger=null_logger(),
+                )
+
+    def test_rebase_excludes_already_merged_candidate_from_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, _ = make_repo_settings(Path(tmp), [make_recipe("OLD1")])
+            state_store = StateStore(settings.state_dir)
+            remote_initial = serialize_recipes([make_recipe("OLD1")])
+            merged_new1 = make_recipe(
+                "NEW1",
+                title="Resepi Satu",
+                caption="Resepi satu",
+                categories=["main"],
+                ingredients=["ayam"],
+            )
+            remote_rebase = serialize_recipes([merged_new1, make_recipe("OLD1")])
+            publisher = FakePublisher(
+                remote_content=remote_initial,
+                rebase_content=remote_rebase,
+            )
+            source = FakeSource(
+                [
+                    RawPost("NEW1", "Resepi satu", image_bytes=b"img"),
+                    RawPost("NEW2", "Resepi dua", image_bytes=b"img"),
+                ]
+            )
+            ai = FakeAI(
+                {
+                    "NEW1": AiResult(
+                        True, 0.9, "ok", "Resepi Satu", ["main"], ["ayam"]
+                    ),
+                    "NEW2": AiResult(
+                        True, 0.9, "ok", "Resepi Dua", ["main"], ["ayam"]
+                    ),
+                }
+            )
+            report = run_ingest(
+                settings,
+                source=source,
+                ai=ai,
+                media=FakeMedia(),
+                publisher=publisher,
+                state_store=state_store,
+                now=NOW,
+                logger=null_logger(),
+            )
+            self.assertEqual([recipe.id for recipe in report.candidates], ["NEW2"])
+            self.assertEqual(
+                [item.shortcode for item in report.candidate_items], ["NEW2"]
+            )
+            content = json.loads(
+                publisher.calls[0]["files"]["data/recipes.json"]
+            )
+            self.assertEqual(
+                [entry["id"] for entry in content], ["NEW2", "NEW1", "OLD1"]
+            )
+            state = state_store.load()
+            self.assertIn("NEW2", state.decisions)
+            self.assertNotIn("NEW1", state.decisions)
 
     def test_seen_rejected_and_closed_posts_do_not_reappear(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -782,16 +902,18 @@ class EnrichPipelineTests(unittest.TestCase):
                     )
                 }
             )
-            run_enrich_existing(
+            state_store = StateStore(settings.state_dir)
+            report = run_enrich_existing(
                 settings,
                 dry_run=False,
                 limit=10,
                 ai=ai,
                 publisher=publisher,
-                state_store=StateStore(settings.state_dir),
+                state_store=state_store,
                 now=NOW,
                 logger=null_logger(),
             )
+            self.assertEqual(report.updated_recipes, [])
             content = json.loads(
                 publisher.calls[0]["files"]["data/recipes.json"]
             )
@@ -799,6 +921,7 @@ class EnrichPipelineTests(unittest.TestCase):
             self.assertEqual(by_id["A1"]["categories"], ["concurrent"])
             self.assertEqual(by_id["A1"]["ingredients"], ["manual ing"])
             self.assertIn("REMOTE1", by_id)
+            self.assertNotIn("A1", state_store.load().decisions)
 
     def test_enrich_dry_run_is_offline_and_writes_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:

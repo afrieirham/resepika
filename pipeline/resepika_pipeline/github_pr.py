@@ -11,6 +11,8 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from .http_utils import read_limited
+
 
 FORBIDDEN_REVIEW_BRANCHES = {"main", "master"}
 
@@ -53,6 +55,7 @@ def _md_cell(value: Any) -> str:
     if not text:
         return "-"
     text = text.replace("\\", "\\\\").replace("|", "\\|")
+    text = html.escape(text, quote=False)
     text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "<br>")
     return text
 
@@ -183,10 +186,7 @@ def build_review_branch(prefix: str, kind: str, content: str) -> str:
     """
     clean_prefix = (prefix or "pipeline").strip("/") or "pipeline"
     digest = hashlib.sha256(content.encode("utf-8")).hexdigest()[:7]
-    branch = f"{clean_prefix}/{kind}-{digest}"
-    if branch in FORBIDDEN_REVIEW_BRANCHES:
-        raise ValueError("Refusing to generate a review branch named main/master")
-    return branch
+    return f"{clean_prefix}/{kind}-{digest}"
 
 
 def validate_review_branch(base_branch: str, branch_name: str) -> str:
@@ -250,11 +250,18 @@ class GitHubClient:
         request = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                body = response.read().decode("utf-8")
+                body = read_limited(response, 128 * 1024 * 1024).decode(
+                    "utf-8", errors="replace"
+                )
         except urllib.error.HTTPError as exc:
-            error_body = exc.read().decode("utf-8", errors="replace")
+            try:
+                error_body = read_limited(exc, 512 * 1024).decode(
+                    "utf-8", errors="replace"
+                )
+            except ValueError:
+                error_body = ""
             raise GitHubAPIError(exc.code, error_body[:500], path) from exc
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
             raise GitHubAPIError(0, str(exc), path) from exc
 
         if not body.strip():

@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Protocol
 
+from .http_utils import read_limited
 from .models import require_shortcode
 
 
@@ -42,21 +43,6 @@ def _format_date_utc(value: Any) -> str | None:
             value = value.replace(tzinfo=timezone.utc)
         return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
     return str(value)
-
-
-def _read_limited(response: Any, max_bytes: int, chunk_size: int = 64 * 1024) -> bytes:
-    """Read a response until EOF, enforcing a hard maximum byte count."""
-    chunks: list[bytes] = []
-    total = 0
-    while True:
-        chunk = response.read(chunk_size)
-        if not chunk:
-            break
-        total += len(chunk)
-        if total > max_bytes:
-            raise ValueError(f"Response exceeds limit of {max_bytes} bytes")
-        chunks.append(chunk)
-    return b"".join(chunks)
 
 
 class FixtureSource:
@@ -213,7 +199,7 @@ class InstaloaderSource:
         )
         try:
             with urllib.request.urlopen(request, timeout=30) as response:
-                data = _read_limited(response, 25 * 1024 * 1024)
+                data = read_limited(response, 25 * 1024 * 1024)
         except (
             urllib.error.URLError,
             TimeoutError,

@@ -30,6 +30,7 @@ class CliTests(unittest.TestCase):
                 )
             ]
             settings, env = make_repo_settings(Path(tmp), recipes)
+            env["GITHUB_BASE_BRANCH"] = "release"
             data_before = settings.data_file.read_text(encoding="utf-8")
             lines = []
             code = run_cli(["dry-run"], env=env, out=lines.append)
@@ -39,6 +40,7 @@ class CliTests(unittest.TestCase):
             self.assertIn("SAMPLE001", output)
             self.assertIn("PR body preview:", output)
             self.assertIn("Planned review branch:", output)
+            self.assertIn("-> release", output)
             self.assertEqual(settings.data_file.read_text(encoding="utf-8"), data_before)
             self.assertFalse(StateStore(settings.state_dir).path.exists())
 

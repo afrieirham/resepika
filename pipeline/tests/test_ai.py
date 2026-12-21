@@ -151,6 +151,18 @@ class ValidationTests(unittest.TestCase):
         self.assertFalse(result.is_recipe)
         self.assertEqual(result.title, "")
 
+    def test_non_finite_confidence_is_rejected(self):
+        for bad in (float("inf"), float("-inf"), float("nan")):
+            with self.subTest(confidence=bad):
+                with self.assertRaises(AIResponseError):
+                    validate_ai_result(
+                        {**VALID_PAYLOAD, "confidence": bad}, self.definitions
+                    )
+        with self.assertRaises(AIResponseError):
+            validate_ai_result(
+                {**VALID_PAYLOAD, "confidence": "Infinity"}, self.definitions
+            )
+
 
 class AIClientTests(unittest.TestCase):
     @classmethod

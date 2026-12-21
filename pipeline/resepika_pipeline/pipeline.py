@@ -13,7 +13,7 @@ from .ai import (
     HeuristicAI,
     validate_ai_result,
 )
-from .config import Settings
+from .config import ConfigError, Settings
 from .github_pr import (
     GitHubClient,
     NoReviewChangesError,
@@ -99,9 +99,34 @@ def _iso_now(now: datetime | None) -> tuple[datetime, str]:
 
 def _data_path_for_pr(settings: Settings) -> str:
     try:
-        return settings.data_file.resolve().relative_to(settings.repo_root.resolve()).as_posix()
-    except ValueError:
-        return "data/recipes.json"
+        return (
+            settings.data_file.resolve()
+            .relative_to(settings.repo_root.resolve())
+            .as_posix()
+        )
+    except ValueError as exc:
+        raise ConfigError(
+            f"Recipe data file {settings.data_file} must be inside repo root "
+            f"{settings.repo_root} so review PRs can update it"
+        ) from exc
+
+
+def _merge_override_recipe(base_recipe: Recipe, proposed: Recipe) -> Recipe:
+    """Fill only empty title/categories/ingredients from proposed values."""
+    return replace(
+        base_recipe,
+        title=base_recipe.title if base_recipe.title.strip() else proposed.title,
+        categories=(
+            list(base_recipe.categories)
+            if base_recipe.categories
+            else list(proposed.categories)
+        ),
+        ingredients=(
+            list(base_recipe.ingredients)
+            if base_recipe.ingredients
+            else list(proposed.ingredients)
+        ),
+    )
 
 
 def _save_live(state_store: StateStore, state: Any, dry_run: bool) -> None:
@@ -464,9 +489,11 @@ def _run_ingest_inner(
         if image_bytes is None:
             try:
                 image_bytes = source.fetch_image(post)
-            except Exception as exc:  # pragma: no cover - defensive around network
-                logger.warning("Image fetch error for %s: %s", shortcode, exc)
-                image_bytes = None
+            except Exception as exc:
+                message = f"{shortcode}: image fetch failed: {exc}"
+                logger.warning(message)
+                report.errors.append(message)
+                continue
 
         stored: StoredMedia
         if image_bytes is None:
@@ -542,6 +569,10 @@ def _run_ingest_inner(
         if dry_run:
             report.planned_content = new_content
         else:
+            included_candidate_ids: list[set[str]] = [
+                {recipe.id for recipe in report.candidates}
+            ]
+
             def rebase_ingest(
                 read_base_file,
                 *,
@@ -561,6 +592,9 @@ def _run_ingest_inner(
                     for candidate in _candidates
                     if candidate.id not in present_ids
                 ]
+                included_candidate_ids[0] = {
+                    candidate.id for candidate in additions
+                }
                 return {_data_path: serialize_recipes(additions + base_recipes)}
 
             try:
@@ -583,6 +617,20 @@ def _run_ingest_inner(
             else:
                 report.pull_request = result
                 report.branch = result.branch
+                included_ids = included_candidate_ids[0]
+                report.candidates = [
+                    recipe
+                    for recipe in report.candidates
+                    if recipe.id in included_ids
+                ]
+                included_shortcodes = {
+                    recipe.id for recipe in report.candidates
+                }
+                report.candidate_items = [
+                    item
+                    for item in report.candidate_items
+                    if item.shortcode in included_shortcodes
+                ]
                 for recipe in report.candidates:
                     state.mark_pr_opened(
                         recipe.id,
@@ -744,23 +792,15 @@ def _run_enrich_existing_inner(
                 state_store.save(state)
             continue
 
-        new_title = recipe.title if recipe.title.strip() else ai_result.title
-        new_categories = (
-            list(recipe.categories)
-            if recipe.categories
-            else list(ai_result.meal_categories)
+        proposed = replace(
+            recipe,
+            title=ai_result.title,
+            categories=list(ai_result.meal_categories),
+            ingredients=list(ai_result.ingredients),
         )
-        new_ingredients = (
-            list(recipe.ingredients)
-            if recipe.ingredients
-            else list(ai_result.ingredients)
-        )
-        if (
-            new_title == recipe.title
-            and new_categories == recipe.categories
-            and new_ingredients == recipe.ingredients
-        ):
-            reject_reason = "AI tidak menghasilkan kategori atau gredien baharu"
+        updated = _merge_override_recipe(recipe, proposed)
+        if updated == recipe:
+            reject_reason = "AI tidak menghasilkan kategori atau bahan baharu"
             report.rejected.append(
                 RejectedItem(
                     shortcode=recipe.id,
@@ -781,12 +821,6 @@ def _run_enrich_existing_inner(
                 state_store.save(state)
             continue
 
-        updated = replace(
-            recipe,
-            title=new_title,
-            categories=new_categories,
-            ingredients=new_ingredients,
-        )
         changed[recipe.id] = updated
         changed_digests[recipe.id] = digest
         changed_order.append(recipe.id)
@@ -828,6 +862,7 @@ def _run_enrich_existing_inner(
             report.planned_content = new_content
         else:
             updated_by_id = {recipe.id: recipe for recipe in report.updated_recipes}
+            included_enrich_ids: list[set[str]] = [set(changed_order)]
 
             def rebase_enrich(
                 read_base_file,
@@ -843,31 +878,17 @@ def _run_enrich_existing_inner(
                     else _fallback_recipes
                 )
                 merged_recipes: list[Recipe] = []
+                included: set[str] = set()
                 for base_recipe in base_recipes:
                     proposed = _updated_by_id.get(base_recipe.id)
                     if proposed is None:
                         merged_recipes.append(base_recipe)
                         continue
-                    merged_recipes.append(
-                        replace(
-                            base_recipe,
-                            title=(
-                                base_recipe.title
-                                if base_recipe.title.strip()
-                                else proposed.title
-                            ),
-                            categories=(
-                                list(base_recipe.categories)
-                                if base_recipe.categories
-                                else list(proposed.categories)
-                            ),
-                            ingredients=(
-                                list(base_recipe.ingredients)
-                                if base_recipe.ingredients
-                                else list(proposed.ingredients)
-                            ),
-                        )
-                    )
+                    merged = _merge_override_recipe(base_recipe, proposed)
+                    if merged != base_recipe:
+                        included.add(base_recipe.id)
+                    merged_recipes.append(merged)
+                included_enrich_ids[0] = included
                 return {_data_path: serialize_recipes(merged_recipes)}
 
             try:
@@ -890,7 +911,23 @@ def _run_enrich_existing_inner(
             else:
                 report.pull_request = result
                 report.branch = result.branch
+                included_ids = included_enrich_ids[0]
+                report.updated_recipes = [
+                    recipe
+                    for recipe in report.updated_recipes
+                    if recipe.id in included_ids
+                ]
+                included_shortcodes = {
+                    recipe.id for recipe in report.updated_recipes
+                }
+                report.items = [
+                    item
+                    for item in report.items
+                    if item.shortcode in included_shortcodes
+                ]
                 for recipe_id in changed_order:
+                    if recipe_id not in included_ids:
+                        continue
                     state.mark_pr_opened(
                         recipe_id,
                         changed_digests[recipe_id],

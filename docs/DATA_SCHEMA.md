@@ -109,7 +109,8 @@ Validation/repair rules:
 ## Pipeline state and review gate
 
 Location: `STATE_DIR` (default `.pipeline-state/` locally;
-`/var/lib/resepika-pipeline` on Incus with a persistent volume). `state.json`:
+`/root/resepika/state` on the Incus container `resepika`, stored on the
+container rootfs and backed up via Incus snapshots). `state.json`:
 
 - `seen[shortcode]` — first/last seen timestamps + caption hash.
 - `decisions[shortcode]` — terminal `rejected`, `pr_opened` or `closed`

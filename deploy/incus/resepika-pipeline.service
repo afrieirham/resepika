@@ -5,12 +5,10 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-User=resepika
-Group=resepika
-WorkingDirectory=/opt/resepika
-EnvironmentFile=/etc/resepika/pipeline.env
+WorkingDirectory=/root/resepika/repo
+EnvironmentFile=/root/resepika/config/pipeline.env
 Environment=PYTHONDONTWRITEBYTECODE=1
-ExecStart=/opt/resepika/pipeline/.venv/bin/resepika-pipeline ingest
+ExecStart=/root/resepika/repo/pipeline/.venv/bin/resepika-pipeline ingest
 TimeoutStartSec=900
 NoNewPrivileges=true
 PrivateTmp=true

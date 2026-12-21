@@ -132,7 +132,7 @@ PYTHONPATH=pipeline pipeline/.venv/bin/python -m unittest discover -s pipeline/t
 
 ### Incus deployment
 
-See [`deploy/incus/README.md`](deploy/incus/README.md) for the Debian/Ubuntu Incus container runbook: persistent state volume mounted at `/var/lib/resepika-pipeline`, systemd oneshot service + timer (`Persistent=true`), `pipeline.env` permissions (`chmod 600`), Instaloader session creation, R2/GitHub/OpenCode Go env vars, manual run/enrich commands, logs and the PR review workflow.
+See [`deploy/incus/README.md`](deploy/incus/README.md) for the Debian/Ubuntu Incus container runbook (container `resepika`, root-run service, project dir `/root/resepika/{repo,config,state}`, no mounted volume — state on the container rootfs backed up via Incus snapshots): systemd oneshot service + timer (`Persistent=true`), `pipeline.env` permissions (`chmod 600`), Instaloader session creation, R2/GitHub/OpenCode Go env vars, manual run/enrich commands, logs and the PR review workflow.
 
 ## Optional Environment Variables
 

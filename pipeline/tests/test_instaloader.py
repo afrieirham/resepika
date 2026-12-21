@@ -8,6 +8,7 @@ from unittest import mock
 
 from resepika_pipeline.http_utils import read_limited
 from resepika_pipeline.instaloader_source import (
+    CoverImageUnavailableError,
     FixtureSource,
     InstaloaderSource,
     RawPost,
@@ -249,7 +250,209 @@ class InstaloaderSourceTests(unittest.TestCase):
                 self.assertEqual(len(raw_posts), 5)
                 self.assertIsNotNone(source.last_scan_cursor)
 
-    def test_missing_is_video_property_does_not_abort_feed(self):
+    def test_newly_pinned_frontier_post_and_pinned_boundary_do_not_stall(self):
+        posts = [
+            FakePost(
+                "PINOLD",
+                "Newly pinned old",
+                date_utc=datetime(2026, 4, 30, tzinfo=timezone.utc),
+                url="https://cdn.test/pinold.jpg",
+            ),
+            FakePost(
+                "BOUND",
+                "Pinned boundary",
+                date_utc=datetime(2026, 5, 1, tzinfo=timezone.utc),
+                url="https://cdn.test/bound.jpg",
+            ),
+            FakePost(
+                "NEW",
+                "New post",
+                date_utc=datetime(2026, 5, 2, tzinfo=timezone.utc),
+                url="https://cdn.test/new.jpg",
+            ),
+            FakePost(
+                "OLD1",
+                "Old one",
+                date_utc=datetime(2026, 4, 29, tzinfo=timezone.utc),
+                url="https://cdn.test/old1.jpg",
+            ),
+        ]
+        source, fake_module = self._source_for_posts(posts)
+        cursor = {
+            "boundary_shortcode": "BOUND",
+            "boundary_date_utc": "2026-05-01T00:00:00Z",
+            "frontier_shortcodes": ["PINOLD", "BOUND", "OLD1"],
+            "pinned_shortcodes": [],
+            "profile": "khairulaming",
+        }
+        with mock.patch.dict(sys.modules, {"instaloader": fake_module}):
+            raw_posts = list(source.iter_posts(cursor=cursor))
+        self.assertEqual([post.shortcode for post in raw_posts], ["NEW"])
+        new_cursor = source.last_scan_cursor
+        self.assertEqual(new_cursor["boundary_shortcode"], "NEW")
+        self.assertEqual(new_cursor["boundary_date_utc"], "2026-05-02T00:00:00Z")
+        self.assertIn("PINOLD", new_cursor["pinned_shortcodes"])
+        self.assertIn("OLD1", new_cursor["frontier_shortcodes"])
+
+    def test_pinned_boundary_only_does_not_stall(self):
+        posts = [
+            FakePost(
+                "BOUND",
+                "Pinned boundary",
+                date_utc=datetime(2026, 5, 1, tzinfo=timezone.utc),
+                url="https://cdn.test/bound.jpg",
+            ),
+            FakePost(
+                "NEW",
+                "New post",
+                date_utc=datetime(2026, 5, 2, tzinfo=timezone.utc),
+                url="https://cdn.test/new.jpg",
+            ),
+            FakePost(
+                "OLD1",
+                "Old one",
+                date_utc=datetime(2026, 4, 29, tzinfo=timezone.utc),
+                url="https://cdn.test/old1.jpg",
+            ),
+        ]
+        source, fake_module = self._source_for_posts(posts)
+        cursor = {
+            "boundary_shortcode": "BOUND",
+            "boundary_date_utc": "2026-05-01T00:00:00Z",
+            "frontier_shortcodes": ["BOUND", "OLD1"],
+            "pinned_shortcodes": [],
+            "profile": "khairulaming",
+        }
+        with mock.patch.dict(sys.modules, {"instaloader": fake_module}):
+            raw_posts = list(source.iter_posts(cursor=cursor))
+        self.assertEqual([post.shortcode for post in raw_posts], ["NEW"])
+        self.assertEqual(source.last_scan_cursor["boundary_shortcode"], "NEW")
+
+    def test_cursor_is_ignored_when_profile_changes(self):
+        posts = [
+            FakePost(
+                "NEWPROF1",
+                "New profile post",
+                date_utc=datetime(2026, 4, 1, tzinfo=timezone.utc),
+                url="https://cdn.test/p1.jpg",
+            ),
+            FakePost(
+                "NEWPROF2",
+                "New profile older",
+                date_utc=datetime(2026, 3, 1, tzinfo=timezone.utc),
+                url="https://cdn.test/p2.jpg",
+            ),
+        ]
+        source, fake_module = self._source_for_posts(posts)
+        cursor = {
+            "boundary_shortcode": "OTHER",
+            "boundary_date_utc": "2026-05-01T00:00:00Z",
+            "frontier_shortcodes": ["OTHER"],
+            "pinned_shortcodes": ["OTHER", "NEWPROF1"],
+            "profile": "other-profile",
+        }
+        with mock.patch.dict(sys.modules, {"instaloader": fake_module}):
+            raw_posts = list(source.iter_posts(cursor=cursor))
+        self.assertEqual(
+            [post.shortcode for post in raw_posts], ["NEWPROF1", "NEWPROF2"]
+        )
+        self.assertEqual(
+            source.last_scan_cursor["boundary_shortcode"], "NEWPROF1"
+        )
+
+    def test_deleted_boundary_and_frontier_falls_back_to_yielding_posts(self):
+        posts = [
+            FakePost(
+                "OLD1",
+                "Old one",
+                date_utc=datetime(2026, 4, 30, tzinfo=timezone.utc),
+                url="https://cdn.test/old1.jpg",
+            ),
+            FakePost(
+                "OLD2",
+                "Old two",
+                date_utc=datetime(2026, 4, 29, tzinfo=timezone.utc),
+                url="https://cdn.test/old2.jpg",
+            ),
+        ]
+        source, fake_module = self._source_for_posts(posts)
+        cursor = {
+            "boundary_shortcode": "GONE",
+            "boundary_date_utc": "2026-05-01T00:00:00Z",
+            "frontier_shortcodes": ["GONE"],
+            "pinned_shortcodes": [],
+            "profile": "khairulaming",
+        }
+        with mock.patch.dict(sys.modules, {"instaloader": fake_module}):
+            raw_posts = list(source.iter_posts(cursor=cursor))
+        self.assertEqual([post.shortcode for post in raw_posts], ["OLD1", "OLD2"])
+        self.assertEqual(source.last_scan_cursor["boundary_shortcode"], "OLD1")
+
+    def test_quiet_run_preserves_previous_frontier_window(self):
+        posts = [
+            FakePost(
+                "PIN1",
+                "Pinned",
+                date_utc=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                url="https://cdn.test/pin.jpg",
+            ),
+            FakePost(
+                "BOUND",
+                "Boundary",
+                date_utc=datetime(2026, 5, 1, tzinfo=timezone.utc),
+                url="https://cdn.test/bound.jpg",
+            ),
+            FakePost(
+                "OLD1",
+                "Old one",
+                date_utc=datetime(2026, 4, 30, tzinfo=timezone.utc),
+                url="https://cdn.test/old1.jpg",
+            ),
+        ]
+        source, fake_module = self._source_for_posts(posts)
+        cursor = {
+            "boundary_shortcode": "BOUND",
+            "boundary_date_utc": "2026-05-01T00:00:00Z",
+            "frontier_shortcodes": ["PIN1", "BOUND", "OLD1", "OLD2"],
+            "pinned_shortcodes": ["PIN1"],
+            "profile": "khairulaming",
+        }
+        with mock.patch.dict(sys.modules, {"instaloader": fake_module}):
+            raw_posts = list(source.iter_posts(cursor=cursor))
+        self.assertEqual(raw_posts, [])
+        new_cursor = source.last_scan_cursor
+        self.assertEqual(new_cursor["boundary_shortcode"], "BOUND")
+        self.assertEqual(
+            new_cursor["frontier_shortcodes"],
+            ["PIN1", "BOUND", "OLD1", "OLD2"],
+        )
+
+    def test_fractional_second_dates_are_normalized_before_ordering(self):
+        posts = [
+            FakePost(
+                "FRAC",
+                "Fractional",
+                date_utc="2026-05-01T00:00:00.500Z",
+                url="https://cdn.test/frac.jpg",
+            ),
+            FakePost(
+                "WHOLE",
+                "Whole second",
+                date_utc="2026-05-01T00:00:00Z",
+                url="https://cdn.test/whole.jpg",
+            ),
+        ]
+        source, fake_module = self._source_for_posts(posts)
+        with mock.patch.dict(sys.modules, {"instaloader": fake_module}):
+            raw_posts = list(source.iter_posts())
+        self.assertEqual(raw_posts[0].date_utc, "2026-05-01T00:00:00Z")
+        self.assertEqual(source.last_scan_cursor["boundary_shortcode"], "FRAC")
+        self.assertEqual(
+            source.last_scan_cursor["boundary_date_utc"],
+            "2026-05-01T00:00:00Z",
+        )
+
+    def test_pinned_post_with_broken_is_video_does_not_abort_feed(self):
         class BrokenVideoPost:
             shortcode = "BROKEN1"
             caption = "Resepi tetap"
@@ -273,7 +476,7 @@ class InstaloaderSourceTests(unittest.TestCase):
             "urllib.request.urlopen",
             side_effect=AssertionError("should not request video URL"),
         ):
-            self.assertIsNone(
+            with self.assertRaises(CoverImageUnavailableError):
                 source.fetch_image(
                     RawPost(
                         "VID",
@@ -281,7 +484,6 @@ class InstaloaderSourceTests(unittest.TestCase):
                         image_url="https://cdn.test/clip.mp4",
                     )
                 )
-            )
 
         class NonImageResponse:
             headers = {"Content-Type": "video/mp4"}
@@ -301,7 +503,7 @@ class InstaloaderSourceTests(unittest.TestCase):
         with mock.patch(
             "urllib.request.urlopen", return_value=NonImageResponse()
         ):
-            self.assertIsNone(
+            with self.assertRaises(CoverImageUnavailableError):
                 source.fetch_image(
                     RawPost(
                         "VID2",
@@ -309,7 +511,6 @@ class InstaloaderSourceTests(unittest.TestCase):
                         image_url="https://cdn.test/cover",
                     )
                 )
-            )
 
         class ImageResponse:
             headers = {"Content-Type": "image/webp"}

@@ -619,6 +619,100 @@ class IngestPipelineTests(unittest.TestCase):
             self.assertEqual(after_ok.ingest_cursor["boundary_shortcode"], "ERR1")
             self.assertIn("ERR1", after_ok.decisions)
 
+    def test_dry_run_fixture_with_mp4_cover_url_records_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, _ = make_repo_settings(Path(tmp), [make_recipe("OLD1")])
+            fixture = Path(tmp) / "fixture.json"
+            fixture.write_text(
+                json.dumps(
+                    [
+                        {
+                            "shortcode": "MP41",
+                            "caption": "Video resepi mp4",
+                            "is_video": True,
+                            "date_utc": "2026-01-20T00:00:00Z",
+                            "image_url": "https://cdn.test/clip.mp4",
+                            "ai_result": {
+                                "is_recipe": True,
+                                "confidence": 0.9,
+                                "reason": "ok",
+                                "title": "Video MP4",
+                                "meal_categories": ["main"],
+                                "ingredients": ["ayam"],
+                            },
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            report = run_ingest(
+                settings,
+                fixture_path=fixture,
+                now=NOW,
+                logger=null_logger(),
+            )
+            self.assertEqual(report.candidates, [])
+            self.assertEqual(len(report.errors), 1)
+            self.assertIn("MP41", report.errors[0])
+            self.assertIn("video file", report.errors[0])
+
+    def test_live_video_without_cover_is_rejected_and_next_run_advances_cursor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, _ = make_repo_settings(Path(tmp), [make_recipe("OLD1")])
+            state_store = StateStore(settings.state_dir)
+            new_cursor = {
+                "boundary_shortcode": "NOCOVER",
+                "boundary_date_utc": "2026-01-02T00:00:00Z",
+                "frontier_shortcodes": ["NOCOVER", "OLD1"],
+                "pinned_shortcodes": [],
+            }
+            post = RawPost(
+                "NOCOVER",
+                "Video tanpa cover",
+                is_video=True,
+                date_utc="2026-01-02T00:00:00Z",
+            )
+            ai = FakeAI(
+                {
+                    "NOCOVER": AiResult(
+                        True, 0.9, "ok", "Video Tanpa Cover", ["main"], ["ayam"]
+                    )
+                }
+            )
+            source = FakeSource([post], scan_cursor=new_cursor)
+            report = run_ingest(
+                settings,
+                source=source,
+                ai=ai,
+                media=FakeMedia(),
+                publisher=FakePublisher(),
+                state_store=state_store,
+                now=NOW,
+                logger=null_logger(),
+            )
+            self.assertEqual(report.candidates, [])
+            self.assertEqual(len(report.errors), 1)
+            state = state_store.load()
+            self.assertEqual(state.decisions["NOCOVER"]["status"], "rejected")
+            self.assertNotIn("boundary_shortcode", state.ingest_cursor)
+
+            source_retry = FakeSource([post], scan_cursor=new_cursor)
+            report_retry = run_ingest(
+                settings,
+                source=source_retry,
+                ai=FakeAI({}),
+                media=FakeMedia(),
+                publisher=FakePublisher(),
+                state_store=state_store,
+                now=NOW,
+                logger=null_logger(),
+            )
+            self.assertEqual(report_retry.errors, [])
+            self.assertIn(("state", "NOCOVER"), report_retry.skipped)
+            self.assertEqual(
+                state_store.load().ingest_cursor["boundary_shortcode"], "NOCOVER"
+            )
+
     def test_video_without_cover_image_records_error_and_no_candidate(self):
         with tempfile.TemporaryDirectory() as tmp:
             settings, _ = make_repo_settings(Path(tmp), [make_recipe("OLD1")])

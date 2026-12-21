@@ -7,6 +7,7 @@ import logging
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,11 +19,20 @@ from .models import require_shortcode
 
 _VIDEO_URL_EXTENSIONS = (".mp4", ".m4v", ".mov", ".webm")
 CURSOR_FRONTIER_LIMIT = 25
+CURSOR_LOOKAHEAD = 5
 
 
-def _looks_like_video_url(url: str) -> bool:
+class CoverImageUnavailableError(RuntimeError):
+    """Raised when a post has no usable still/cover image (deterministic)."""
+
+
+def looks_like_video_url(url: str) -> bool:
     path = urllib.parse.urlparse(url).path.lower()
     return path.endswith(_VIDEO_URL_EXTENSIONS)
+
+
+# Backwards-compatible private alias for internal callers/tests.
+_looks_like_video_url = looks_like_video_url
 
 
 def _cover_image_url(post: Any) -> str | None:
@@ -37,7 +47,7 @@ def _cover_image_url(post: Any) -> str | None:
         url = getattr(post, "url", None)
     except Exception:
         url = None
-    if isinstance(url, str) and url and not _looks_like_video_url(url):
+    if isinstance(url, str) and url and not looks_like_video_url(url):
         return url
 
     node = getattr(post, "_node", None)
@@ -47,7 +57,7 @@ def _cover_image_url(post: Any) -> str | None:
             if (
                 isinstance(candidate, str)
                 and candidate
-                and not _looks_like_video_url(candidate)
+                and not looks_like_video_url(candidate)
             ):
                 return candidate
     return None
@@ -79,11 +89,24 @@ def default_fixture_path() -> Path:
 def _format_date_utc(value: Any) -> str | None:
     if value is None:
         return None
+    parsed: datetime
     if isinstance(value, datetime):
-        if value.tzinfo is None:
-            value = value.replace(tzinfo=timezone.utc)
-        return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
-    return str(value)
+        parsed = value
+    elif isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return value
+    else:
+        return str(value)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return (
+        parsed.astimezone(timezone.utc)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
 
 
 class FixtureSource:
@@ -217,58 +240,57 @@ class InstaloaderSource:
     @staticmethod
     def _build_scan_cursor(
         records: list[dict[str, Any]],
+        yielded_records: list[dict[str, Any]],
         previous_cursor: dict[str, Any] | None,
     ) -> dict[str, Any]:
-        if not records:
-            if isinstance(previous_cursor, dict) and (
-                previous_cursor.get("boundary_shortcode")
-                or previous_cursor.get("boundary_date_utc")
+        previous = previous_cursor if isinstance(previous_cursor, dict) else {}
+
+        frontier: list[str] = []
+        for record in records:
+            code = record["shortcode"]
+            if code not in frontier and len(frontier) < CURSOR_FRONTIER_LIMIT:
+                frontier.append(code)
+        for code in previous.get("frontier_shortcodes") or []:
+            if (
+                isinstance(code, str)
+                and code not in frontier
+                and len(frontier) < CURSOR_FRONTIER_LIMIT
             ):
-                return {
-                    "boundary_shortcode": previous_cursor.get("boundary_shortcode"),
-                    "boundary_date_utc": previous_cursor.get("boundary_date_utc"),
-                    "frontier_shortcodes": list(
-                        previous_cursor.get("frontier_shortcodes") or []
-                    ),
-                    "pinned_shortcodes": list(
-                        previous_cursor.get("pinned_shortcodes") or []
-                    ),
-                }
-            return {
-                "boundary_shortcode": None,
-                "boundary_date_utc": None,
-                "frontier_shortcodes": [],
-                "pinned_shortcodes": [],
-            }
+                frontier.append(code)
+
+        pinned_shortcodes: list[str] = []
+        for code in previous.get("pinned_shortcodes") or []:
+            if isinstance(code, str) and code not in pinned_shortcodes:
+                pinned_shortcodes.append(code)
+        for record in records:
+            if record.get("pinned") and record["shortcode"] not in pinned_shortcodes:
+                pinned_shortcodes.append(record["shortcode"])
 
         dated = [
             (index, record)
-            for index, record in enumerate(records)
+            for index, record in enumerate(yielded_records)
             if isinstance(record.get("date_utc"), str) and record["date_utc"]
         ]
         if dated:
-            boundary_index, boundary_record = max(
+            _, boundary_record = max(
                 dated, key=lambda item: (item[1]["date_utc"], -item[0])
             )
             boundary_date = boundary_record["date_utc"]
             boundary_shortcode = boundary_record["shortcode"]
-            pinned_shortcodes = [
-                record["shortcode"]
-                for record in records[:boundary_index]
-                if not isinstance(record.get("date_utc"), str)
-                or not record.get("date_utc")
-                or record["date_utc"] < boundary_date
-            ]
-        else:
-            boundary_record = records[0]
+        elif previous.get("boundary_shortcode") or previous.get("boundary_date_utc"):
+            boundary_shortcode = previous.get("boundary_shortcode")
+            boundary_date = previous.get("boundary_date_utc")
+        elif yielded_records:
+            boundary_shortcode = yielded_records[0]["shortcode"]
             boundary_date = None
-            boundary_shortcode = boundary_record["shortcode"]
-            pinned_shortcodes = []
+        else:
+            boundary_shortcode = None
+            boundary_date = None
 
         return {
             "boundary_shortcode": boundary_shortcode,
             "boundary_date_utc": boundary_date,
-            "frontier_shortcodes": [record["shortcode"] for record in records],
+            "frontier_shortcodes": frontier,
             "pinned_shortcodes": pinned_shortcodes,
         }
 
@@ -278,7 +300,20 @@ class InstaloaderSource:
         loader = self._get_loader()
         profile = self._load_profile(loader)
         self.last_scan_cursor = None
-        cursor = cursor if isinstance(cursor, dict) else {}
+        cursor = dict(cursor) if isinstance(cursor, dict) else {}
+
+        cursor_profile = cursor.get("profile")
+        if (
+            isinstance(cursor_profile, str)
+            and cursor_profile
+            and cursor_profile != self.profile
+        ):
+            self.logger.info(
+                "Ignoring ingest cursor for profile %s while scanning profile %s",
+                cursor_profile,
+                self.profile,
+            )
+            cursor = {}
 
         raw_boundary_shortcode = cursor.get("boundary_shortcode")
         boundary_shortcode = (
@@ -307,63 +342,103 @@ class InstaloaderSource:
         has_cursor = bool(boundary_shortcode or boundary_date)
 
         records: list[dict[str, Any]] = []
+        yielded_records: list[dict[str, Any]] = []
         scanned_raw = 0
         capped = False
 
-        for post in profile.get_posts():
+        raw_iter = iter(profile.get_posts())
+        pending: deque[Any] = deque()
+
+        def fill_lookahead() -> None:
+            while len(pending) < CURSOR_LOOKAHEAD + 1:
+                try:
+                    pending.append(next(raw_iter))
+                except StopIteration:
+                    break
+
+        fill_lookahead()
+        while pending:
             if self.max_posts is not None and scanned_raw >= self.max_posts:
                 capped = True
                 break
+            post = pending.popleft()
+            fill_lookahead()
             scanned_raw += 1
+
             shortcode = require_shortcode(str(post.shortcode))
             try:
                 is_video = bool(getattr(post, "is_video", False))
             except Exception:
                 is_video = False
             date_utc = _format_date_utc(getattr(post, "date_utc", None))
+
+            lookahead_dates = []
+            for look_post in pending:
+                look_date = _format_date_utc(getattr(look_post, "date_utc", None))
+                if isinstance(look_date, str) and look_date:
+                    lookahead_dates.append(look_date)
+            is_out_of_order = bool(
+                isinstance(date_utc, str)
+                and date_utc
+                and any(later_date > date_utc for later_date in lookahead_dates)
+            )
+            is_pinned = shortcode in pinned or is_out_of_order
+            record = {
+                "shortcode": shortcode,
+                "date_utc": date_utc,
+                "pinned": is_pinned,
+            }
             if len(records) < CURSOR_FRONTIER_LIMIT:
-                records.append({"shortcode": shortcode, "date_utc": date_utc})
+                records.append(record)
 
             if has_cursor:
+                # Pinned/out-of-order old posts never define the boundary and
+                # must not stop the scan before newer posts below them.
+                if is_pinned:
+                    continue
                 if boundary_shortcode and shortcode == boundary_shortcode:
                     break
-                if shortcode in pinned:
-                    continue
                 if isinstance(boundary_date, str) and isinstance(date_utc, str):
                     if date_utc < boundary_date:
                         if shortcode in frontier:
                             break
-                        # Older out-of-order/pinned posts are not new work.
-                        continue
-                    if date_utc == boundary_date and shortcode in frontier:
+                        # If boundary/frontier were deleted, fall through and
+                        # yield old posts for normal state skip gates instead
+                        # of silently skipping them and advancing the cursor.
+                    elif date_utc == boundary_date and shortcode in frontier:
                         break
                 elif boundary_shortcode and shortcode in frontier:
                     # No usable dates: fall back to known frontier shortcodes.
                     break
 
-            caption = getattr(post, "caption", None) or ""
             image_url = _cover_image_url(post)
+            if len(yielded_records) < CURSOR_FRONTIER_LIMIT:
+                yielded_records.append(record)
             yield RawPost(
                 shortcode=shortcode,
-                caption=str(caption),
+                caption=str(getattr(post, "caption", None) or ""),
                 is_video=is_video,
                 date_utc=date_utc,
                 image_url=image_url,
             )
 
         if not capped:
-            self.last_scan_cursor = self._build_scan_cursor(records, cursor)
+            self.last_scan_cursor = self._build_scan_cursor(
+                records, yielded_records, cursor
+            )
 
     def fetch_image(self, post: RawPost) -> bytes | None:
         if not post.image_url:
             return None
-        if _looks_like_video_url(post.image_url):
+        if looks_like_video_url(post.image_url):
             self.logger.warning(
                 "Refusing to download video URL as cover image for %s: %s",
                 post.shortcode,
                 post.image_url,
             )
-            return None
+            raise CoverImageUnavailableError(
+                f"cover URL for {post.shortcode} is a video file"
+            )
         request = urllib.request.Request(
             post.image_url,
             headers={
@@ -379,13 +454,15 @@ class InstaloaderSource:
                 final_url = (
                     response.geturl() if hasattr(response, "geturl") else post.image_url
                 )
-                if final_url and _looks_like_video_url(final_url):
+                if final_url and looks_like_video_url(final_url):
                     self.logger.warning(
                         "Refusing to download redirected video URL as cover image for %s: %s",
                         post.shortcode,
                         final_url,
                     )
-                    return None
+                    raise CoverImageUnavailableError(
+                        f"cover URL for {post.shortcode} redirects to a video file"
+                    )
                 headers = getattr(response, "headers", None)
                 content_type = ""
                 if headers is not None:
@@ -401,8 +478,25 @@ class InstaloaderSource:
                         post.shortcode,
                         content_type,
                     )
-                    return None
+                    raise CoverImageUnavailableError(
+                        f"cover response for {post.shortcode} is not an image "
+                        f"({content_type})"
+                    )
                 data = read_limited(response, 25 * 1024 * 1024)
+        except CoverImageUnavailableError:
+            raise
+        except urllib.error.HTTPError as exc:
+            if exc.code in {404, 410}:
+                self.logger.warning(
+                    "Cover image unavailable for %s (HTTP %s)", post.shortcode, exc.code
+                )
+                raise CoverImageUnavailableError(
+                    f"cover image for {post.shortcode} returned HTTP {exc.code}"
+                ) from exc
+            self.logger.warning(
+                "Unable to download thumbnail for %s: %s", post.shortcode, exc
+            )
+            return None
         except (
             urllib.error.URLError,
             http.client.HTTPException,

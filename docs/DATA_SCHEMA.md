@@ -143,7 +143,10 @@ container rootfs and backed up via Incus snapshots). `state.json`:
   early, a deleted boundary falls back to the known frontier/date, and the
   cursor is only advanced after a fully successful scan with no per-post
   errors (failed/partial runs resume via `seen`/`rejected` state and retry
-  unprocessed posts). First run with no cursor scans full feed history unless
+  unprocessed posts). Deterministic no-cover/video-URL/invalid-image failures
+  are persisted as `rejected` so they do not block the next scan; transient
+  fetch/AI/upload errors keep the cursor at the previous boundary so the next
+  run retries them. First run with no cursor scans full feed history unless
   the explicit `IG_MAX_POSTS`/`--max-posts` cap is set (`0`/unset = no cap);
   a capped partial scan does not advance the cursor.
 

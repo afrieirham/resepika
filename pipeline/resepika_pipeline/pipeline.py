@@ -25,11 +25,13 @@ from .github_pr import (
     build_review_branch,
 )
 from .instaloader_source import (
+    CoverImageUnavailableError,
     FixtureSource,
     InstaloaderSource,
     PostSource,
     RawPost,
     default_fixture_path,
+    looks_like_video_url,
 )
 from .models import (
     DataValidationError,
@@ -44,6 +46,7 @@ from .models import (
 from .state import StateStore
 from .storage import (
     DryRunMediaStore,
+    ImageProcessingError,
     MediaUploader,
     StoredMedia,
     build_image_key,
@@ -485,8 +488,38 @@ def _run_ingest_inner(
 
         image_bytes = post.image_bytes
         if image_bytes is None:
+            if post.image_url and looks_like_video_url(post.image_url):
+                message = f"{shortcode}: cover URL is a video file; skipping"
+                logger.error(message)
+                report.errors.append(message)
+                if not dry_run:
+                    state.mark_rejected(
+                        shortcode,
+                        digest,
+                        message,
+                        now=now_iso,
+                        kind="ingest",
+                        confidence=ai_result.confidence,
+                    )
+                    state_store.save(state)
+                continue
             try:
                 image_bytes = source.fetch_image(post)
+            except CoverImageUnavailableError as exc:
+                message = f"{shortcode}: cover/image unavailable: {exc}"
+                logger.error(message)
+                report.errors.append(message)
+                if not dry_run:
+                    state.mark_rejected(
+                        shortcode,
+                        digest,
+                        message,
+                        now=now_iso,
+                        kind="ingest",
+                        confidence=ai_result.confidence,
+                    )
+                    state_store.save(state)
+                continue
             except Exception as exc:
                 message = f"{shortcode}: cover/image fetch failed: {exc}"
                 logger.warning(message)
@@ -494,7 +527,9 @@ def _run_ingest_inner(
                 continue
         stored: StoredMedia
         if image_bytes is None:
-            if dry_run and post.image_url:
+            if dry_run and post.image_url and not looks_like_video_url(
+                post.image_url
+            ):
                 plan = getattr(media_store, "plan", None)
                 if callable(plan):
                     stored = plan(shortcode)
@@ -507,13 +542,40 @@ def _run_ingest_inner(
                         uploaded=False,
                     )
             else:
-                message = f"{shortcode}: no cover/image available; skipping for retry"
+                message = f"{shortcode}: no cover/image available; skipping"
                 logger.error(message)
                 report.errors.append(message)
+                if not dry_run and (
+                    not post.image_url or looks_like_video_url(post.image_url)
+                ):
+                    state.mark_rejected(
+                        shortcode,
+                        digest,
+                        message,
+                        now=now_iso,
+                        kind="ingest",
+                        confidence=ai_result.confidence,
+                    )
+                    state_store.save(state)
                 continue
         else:
             try:
                 stored = media_store.upload(shortcode, image_bytes)
+            except ImageProcessingError as exc:
+                message = f"{shortcode}: media image invalid: {exc}"
+                logger.error(message)
+                report.errors.append(message)
+                if not dry_run:
+                    state.mark_rejected(
+                        shortcode,
+                        digest,
+                        message,
+                        now=now_iso,
+                        kind="ingest",
+                        confidence=ai_result.confidence,
+                    )
+                    state_store.save(state)
+                continue
             except Exception as exc:
                 message = f"{shortcode}: media upload failed: {exc}"
                 logger.error(message)

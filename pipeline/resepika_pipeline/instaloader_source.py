@@ -157,7 +157,7 @@ class FixtureSource:
                 shortcode=shortcode,
                 caption=str(item.get("caption") or ""),
                 is_video=bool(item.get("is_video", False)),
-                date_utc=item.get("date_utc"),
+                date_utc=_format_date_utc(item.get("date_utc")),
                 image_url=item.get("image_url"),
                 image_bytes=image_bytes,
                 ai_result=ai_result if isinstance(ai_result, dict) else None,
@@ -372,7 +372,16 @@ class InstaloaderSource:
             fill_lookahead()
             scanned_raw += 1
 
-            shortcode = require_shortcode(str(post.shortcode))
+            try:
+                shortcode = require_shortcode(str(getattr(post, "shortcode")))
+                caption = str(getattr(post, "caption", None) or "")
+            except Exception as exc:
+                self.logger.warning(
+                    "Skipping malformed post from feed (item %d): %s",
+                    scanned_raw,
+                    exc,
+                )
+                continue
             try:
                 is_video = bool(getattr(post, "is_video", False))
             except Exception:
@@ -440,7 +449,7 @@ class InstaloaderSource:
                 yielded_records.append(record)
             yield RawPost(
                 shortcode=shortcode,
-                caption=str(getattr(post, "caption", None) or ""),
+                caption=caption,
                 is_video=is_video,
                 date_utc=date_utc,
                 image_url=image_url,

@@ -546,12 +546,15 @@ def _run_ingest_inner(
                         uploaded=False,
                     )
             else:
+                deterministic_missing = not post.image_url or looks_like_video_url(
+                    post.image_url
+                )
                 message = f"{shortcode}: no cover/image available; skipping"
                 logger.error(message)
                 report.errors.append(message)
-                if not dry_run and (
-                    not post.image_url or looks_like_video_url(post.image_url)
-                ):
+                if not deterministic_missing:
+                    report.transient_errors.append(message)
+                if not dry_run and deterministic_missing:
                     state.mark_rejected(
                         shortcode,
                         digest,

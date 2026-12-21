@@ -717,6 +717,50 @@ class IngestPipelineTests(unittest.TestCase):
                 state_store.load().ingest_cursor["boundary_shortcode"], "NOCOVER"
             )
 
+    def test_transient_cover_fetch_failure_holds_cursor_for_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, _ = make_repo_settings(Path(tmp), [make_recipe("OLD1")])
+            state_store = StateStore(settings.state_dir)
+            new_cursor = {
+                "boundary_shortcode": "TRANS1",
+                "boundary_date_utc": "2026-01-02T00:00:00Z",
+                "frontier_shortcodes": ["TRANS1"],
+                "pinned_shortcodes": [],
+            }
+            source = FakeSource(
+                [
+                    RawPost(
+                        "TRANS1",
+                        "Resepi baru",
+                        image_url="https://cdn.test/cover.jpg",
+                    )
+                ],
+                scan_cursor=new_cursor,
+            )
+            ai = FakeAI(
+                {
+                    "TRANS1": AiResult(
+                        True, 0.9, "ok", "Resepi Baru", ["main"], ["ayam"]
+                    )
+                }
+            )
+            report = run_ingest(
+                settings,
+                source=source,
+                ai=ai,
+                media=FakeMedia(),
+                publisher=FakePublisher(),
+                state_store=state_store,
+                now=NOW,
+                logger=null_logger(),
+            )
+            self.assertEqual(report.candidates, [])
+            self.assertEqual(len(report.errors), 1)
+            self.assertEqual(len(report.transient_errors), 1)
+            state = state_store.load()
+            self.assertNotIn("TRANS1", state.decisions)
+            self.assertNotIn("boundary_shortcode", state.ingest_cursor)
+
     def test_image_dependency_error_is_transient_not_rejected(self):
         class DependencyFailMedia(FakeMedia):
             def upload(self, shortcode: str, image_bytes: bytes):

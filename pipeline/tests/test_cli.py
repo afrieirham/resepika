@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -77,6 +78,40 @@ class CliTests(unittest.TestCase):
             # No AI/R2/GitHub credentials in env; run_cli should report missing config.
             code = run_cli(["ingest"], env=env, out=lambda *_: None)
             self.assertEqual(code, 2)
+            self.assertFalse(StateStore(settings.state_dir).path.exists())
+
+    def test_dry_run_exit_code_consistent_for_ingest_and_alias(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, env = make_repo_settings(Path(tmp), [make_recipe("OLD1")])
+            fixture = Path(tmp) / "bad.mp4.json"
+            fixture.write_text(
+                json.dumps(
+                    [
+                        {
+                            "shortcode": "BAD1",
+                            "caption": "Video mp4",
+                            "is_video": True,
+                            "image_url": "https://cdn.test/clip.mp4",
+                            "ai_result": {
+                                "is_recipe": True,
+                                "confidence": 0.9,
+                                "reason": "ok",
+                                "title": "Bad",
+                                "meal_categories": ["main"],
+                                "ingredients": ["ayam"],
+                            },
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            for argv in (
+                ["ingest", "--dry-run", "--fixture", str(fixture)],
+                ["dry-run", "--fixture", str(fixture)],
+            ):
+                with self.subTest(argv=argv):
+                    code = run_cli(argv, env=env, out=lambda *_: None)
+                    self.assertEqual(code, 1)
             self.assertFalse(StateStore(settings.state_dir).path.exists())
 
     def test_enrich_dry_run_offline(self):

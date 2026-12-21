@@ -490,6 +490,35 @@ class InstaloaderSourceTests(unittest.TestCase):
             "2026-05-01T00:00:00Z",
         )
 
+    def test_malformed_shortcode_post_is_skipped_without_aborting_feed(self):
+        class BrokenShortcodePost:
+            caption = "Broken"
+            date_utc = datetime(2026, 1, 1, tzinfo=timezone.utc)
+            url = "https://cdn.test/broken.jpg"
+
+            @property
+            def shortcode(self):
+                raise KeyError("shortcode")
+
+            @property
+            def is_video(self):
+                return False
+
+        posts = [
+            BrokenShortcodePost(),
+            FakePost(
+                "GOOD1",
+                "Good post",
+                date_utc=datetime(2025, 12, 31, tzinfo=timezone.utc),
+                url="https://cdn.test/good.jpg",
+            ),
+        ]
+        source, fake_module = self._source_for_posts(posts)
+        with mock.patch.dict(sys.modules, {"instaloader": fake_module}):
+            with self.assertLogs(source.logger, level="WARNING"):
+                raw_posts = list(source.iter_posts())
+        self.assertEqual([post.shortcode for post in raw_posts], ["GOOD1"])
+
     def test_broken_date_and_video_properties_do_not_abort_feed(self):
         class BrokenPost:
             shortcode = "BROKEN1"
@@ -737,6 +766,16 @@ class InstaloaderSourceTests(unittest.TestCase):
             self.assertEqual([post.shortcode for post in posts], ["MISS1"])
             with self.assertRaises(OSError):
                 source.fetch_image(posts[0])
+
+    def test_fixture_dates_are_normalized_to_utc_seconds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / "posts.json"
+            fixture.write_text(
+                '[{"shortcode": "DATE1", "caption": "x", "date_utc": "2026-01-02T03:04:05.500+00:00"}]',
+                encoding="utf-8",
+            )
+            posts = list(FixtureSource(fixture).iter_posts())
+            self.assertEqual(posts[0].date_utc, "2026-01-02T03:04:05Z")
 
     def test_read_limited_reads_until_eof_and_enforces_cap(self):
         class ChunkedResponse:

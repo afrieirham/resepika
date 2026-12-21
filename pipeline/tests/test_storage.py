@@ -74,6 +74,11 @@ class ImageStorageTests(unittest.TestCase):
                     self.assertEqual(result.format, "JPEG")
                     self.assertEqual(result.size, (300, 200))
 
+    def test_optimize_image_wraps_unexpected_pillow_errors(self):
+        with mock.patch("PIL.Image.open", side_effect=RuntimeError("boom")):
+            with self.assertRaises(ImageProcessingError):
+                optimize_image(b"not-empty-bytes")
+
     def test_optimize_image_rejects_bad_input(self):
         with self.assertRaises(ImageProcessingError):
             optimize_image(b"")

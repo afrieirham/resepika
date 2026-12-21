@@ -240,7 +240,8 @@ def run_cli(
                 logger=logger,
             )
             _print_ingest_report(report, settings.github_base_branch, out)
-            return 1 if report.transient_errors else 0
+            errors = report.errors if dry_run else report.transient_errors
+            return 1 if errors else 0
 
         if args.command == "dry-run":
             report = run_ingest(

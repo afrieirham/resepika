@@ -81,7 +81,8 @@ def optimize_image(
             return output.getvalue()
     except UnidentifiedImageError as exc:
         raise ImageProcessingError("Unsupported or corrupt image data") from exc
-    except OSError as exc:
+    except Exception as exc:
+        # Includes PIL DecompressionBombError, Exif/Value errors, OSError, etc.
         raise ImageProcessingError(f"Unable to process image: {exc}") from exc
 
 

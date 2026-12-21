@@ -64,6 +64,16 @@ class ImageStorageTests(unittest.TestCase):
             self.assertEqual(result.size, (400, 200))
             self.assertLessEqual(max(result.size), 400)
 
+    def test_optimize_image_converts_jpeg_png_webp_covers_to_jpeg(self):
+        for fmt in ("JPEG", "PNG", "WEBP"):
+            with self.subTest(fmt=fmt):
+                source = make_image_bytes(600, 400, fmt=fmt)
+                optimized = optimize_image(source, max_size=300, quality=80)
+                self.assertTrue(optimized.startswith(b"\xff\xd8\xff"))
+                with Image.open(BytesIO(optimized)) as result:
+                    self.assertEqual(result.format, "JPEG")
+                    self.assertEqual(result.size, (300, 200))
+
     def test_optimize_image_rejects_bad_input(self):
         with self.assertRaises(ImageProcessingError):
             optimize_image(b"")

@@ -5,6 +5,7 @@ import http.client
 import json
 import logging
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -13,6 +14,42 @@ from typing import Any, Iterator, Protocol
 
 from .http_utils import read_limited
 from .models import require_shortcode
+
+
+_VIDEO_URL_EXTENSIONS = (".mp4", ".m4v", ".mov", ".webm")
+
+
+def _looks_like_video_url(url: str) -> bool:
+    path = urllib.parse.urlparse(url).path.lower()
+    return path.endswith(_VIDEO_URL_EXTENSIONS)
+
+
+def _cover_image_url(post: Any) -> str | None:
+    """Return the still/cover image URL for an image or video post.
+
+    Instaloader's ``Post.url`` is documented as the picture/video-thumbnail
+    URL (the node's ``display_url``/``display_src``), while ``video_url`` is
+    the actual video file. Guard against ever treating a video file URL as the
+    cover image and fall back to node thumbnail fields when needed.
+    """
+    try:
+        url = getattr(post, "url", None)
+    except Exception:
+        url = None
+    if isinstance(url, str) and url and not _looks_like_video_url(url):
+        return url
+
+    node = getattr(post, "_node", None)
+    if isinstance(node, dict):
+        for key in ("display_url", "display_src", "thumbnail_src"):
+            candidate = node.get(key)
+            if (
+                isinstance(candidate, str)
+                and candidate
+                and not _looks_like_video_url(candidate)
+            ):
+                return candidate
+    return None
 
 
 @dataclass
@@ -176,7 +213,7 @@ class InstaloaderSource:
             shortcode = require_shortcode(str(post.shortcode))
             is_video = bool(getattr(post, "is_video", False))
             caption = getattr(post, "caption", None) or ""
-            image_url = None if is_video else getattr(post, "url", None)
+            image_url = _cover_image_url(post)
             yield RawPost(
                 shortcode=shortcode,
                 caption=str(caption),

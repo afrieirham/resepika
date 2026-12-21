@@ -17,12 +17,22 @@ from _support import SAMPLE_FIXTURE_PATH
 
 
 class FakePost:
-    def __init__(self, shortcode, caption, *, is_video=False, date_utc=None, url=None):
+    def __init__(
+        self,
+        shortcode,
+        caption,
+        *,
+        is_video=False,
+        date_utc=None,
+        url=None,
+        node=None,
+    ):
         self.shortcode = shortcode
         self.caption = caption
         self.is_video = is_video
         self.date_utc = date_utc
         self.url = url
+        self._node = node or {}
 
 
 class FakeProfile:
@@ -61,7 +71,12 @@ class InstaloaderSourceTests(unittest.TestCase):
                 date_utc=datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc),
                 url="https://cdn.test/1.jpg",
             ),
-            FakePost("SC2", None, is_video=True, url="https://cdn.test/v.mp4"),
+            FakePost(
+                "SC2",
+                None,
+                is_video=True,
+                url="https://cdn.test/cover2.jpg",
+            ),
             FakePost("SC3", "Ketiga", url="https://cdn.test/3.jpg"),
         ]
         loader = FakeLoader(posts)
@@ -85,8 +100,52 @@ class InstaloaderSourceTests(unittest.TestCase):
         self.assertFalse(raw_posts[0].is_video)
         self.assertTrue(raw_posts[1].is_video)
         self.assertEqual(raw_posts[1].caption, "")
-        self.assertIsNone(raw_posts[1].image_url)
-        self.assertIsNone(source.fetch_image(raw_posts[1]))
+        self.assertEqual(raw_posts[1].image_url, "https://cdn.test/cover2.jpg")
+
+    def test_video_posts_use_cover_image_url_with_fallback_and_mp4_guard(self):
+        posts = [
+            FakePost(
+                "VID1",
+                "Video resepi satu",
+                is_video=True,
+                url="https://cdn.test/cover.jpg",
+            ),
+            FakePost(
+                "VID2",
+                "Video resepi dua",
+                is_video=True,
+                url="https://cdn.test/video.mp4",
+                node={"display_url": "https://cdn.test/fallback.webp"},
+            ),
+            FakePost(
+                "VID3",
+                "Video tanpa cover",
+                is_video=True,
+                url="https://cdn.test/video.mp4",
+                node={},
+            ),
+        ]
+        loader = FakeLoader(posts)
+        FakeProfileClass.posts = posts
+        FakeProfileClass.loaded_profiles = []
+        fake_module = types.ModuleType("instaloader")
+        fake_module.Profile = FakeProfileClass
+        source = InstaloaderSource(
+            profile="khairulaming",
+            session_file=Path("/tmp/does-not-matter"),
+            max_posts=10,
+            loader=loader,
+        )
+        with mock.patch.dict(sys.modules, {"instaloader": fake_module}):
+            raw_posts = list(source.iter_posts())
+        self.assertEqual(
+            [post.shortcode for post in raw_posts], ["VID1", "VID2", "VID3"]
+        )
+        self.assertTrue(all(post.is_video for post in raw_posts))
+        self.assertEqual(raw_posts[0].image_url, "https://cdn.test/cover.jpg")
+        self.assertEqual(raw_posts[1].image_url, "https://cdn.test/fallback.webp")
+        self.assertIsNone(raw_posts[2].image_url)
+        self.assertIsNone(source.fetch_image(raw_posts[2]))
 
     def test_create_loader_loads_session_file_and_disables_downloads(self):
         instances = []
@@ -163,6 +222,9 @@ class InstaloaderSourceTests(unittest.TestCase):
         self.assertTrue(image_bytes and image_bytes.startswith(b"\xff\xd8"))
         self.assertEqual(source.fetch_image(first), image_bytes)
         self.assertTrue(posts[2].is_video)
+        self.assertIsNotNone(posts[2].ai_result)
+        video_cover = source.fetch_image(posts[2])
+        self.assertTrue(video_cover and video_cover.startswith(b"\xff\xd8"))
         self.assertIsNone(posts[3].ai_result)
 
     def test_fixture_missing_image_fails_lazily_per_post(self):

@@ -51,7 +51,13 @@ class IngestPipelineTests(unittest.TestCase):
                         date_utc="2026-01-01T00:00:00Z",
                     ),
                     RawPost("PROMO1", "Promosi produk botol air"),
-                    RawPost("VID1", "Resepi dalam video", is_video=True),
+                    RawPost(
+                        "VID1",
+                        "Resepi dalam video",
+                        is_video=True,
+                        date_utc="2026-01-02T00:00:00Z",
+                        image_bytes=b"video-cover-bytes",
+                    ),
                     RawPost("EMPTY1", "   "),
                     RawPost("OLD1", "Kapsyen lama berubah"),
                 ],
@@ -68,6 +74,14 @@ class IngestPipelineTests(unittest.TestCase):
                         ["beras", "sambal"],
                     ),
                     "PROMO1": AiResult(False, 0.1, "Promosi produk.", "", [], []),
+                    "VID1": AiResult(
+                        True,
+                        0.85,
+                        "Video resepi dengan bahan.",
+                        "Resepi Dalam Video",
+                        ["main"],
+                        ["ayam"],
+                    ),
                 }
             )
             media = FakeMedia()
@@ -85,21 +99,28 @@ class IngestPipelineTests(unittest.TestCase):
             )
 
             self.assertFalse(report.dry_run)
-            self.assertEqual([recipe.id for recipe in report.candidates], ["NEW1"])
+            self.assertEqual(
+                [recipe.id for recipe in report.candidates], ["NEW1", "VID1"]
+            )
             self.assertEqual(report.candidates[0].createdAt, "2026-01-01T00:00:00Z")
             self.assertEqual(report.candidates[0].categories, ["breakfast", "main"])
             self.assertEqual(report.candidates[0].ingredients, ["beras", "sambal"])
             self.assertEqual(report.candidates[0].thumbnailUrl, "https://media.test/instagram/NEW1.jpg")
+            self.assertEqual(report.candidates[1].title, "Resepi Dalam Video")
+            self.assertEqual(report.candidates[1].createdAt, "2026-01-02T00:00:00Z")
+            self.assertEqual(report.candidates[1].thumbnailUrl, "https://media.test/instagram/VID1.jpg")
             self.assertEqual([item.shortcode for item in report.rejected], ["PROMO1"])
             self.assertEqual(report.errors, [])
             skipped = {(reason, shortcode) for reason, shortcode in report.skipped}
-            self.assertIn(("video", "VID1"), skipped)
             self.assertIn(("empty_caption", "EMPTY1"), skipped)
             self.assertIn(("existing", "OLD1"), skipped)
+            self.assertNotIn(("video", "VID1"), skipped)
             self.assertEqual(
-                [call["shortcode"] for call in ai.calls], ["NEW1", "PROMO1"]
+                [call["shortcode"] for call in ai.calls], ["NEW1", "PROMO1", "VID1"]
             )
-            self.assertEqual([upload["shortcode"] for upload in media.uploads], ["NEW1"])
+            self.assertEqual(
+                [upload["shortcode"] for upload in media.uploads], ["NEW1", "VID1"]
+            )
             self.assertEqual(source.fetch_calls, ["NEW1"])
 
             self.assertEqual(len(publisher.calls), 1)
@@ -109,18 +130,24 @@ class IngestPipelineTests(unittest.TestCase):
             self.assertNotEqual(call["branch_name"], "main")
             self.assertEqual(list(call["files"].keys()), ["data/recipes.json"])
             content = json.loads(call["files"]["data/recipes.json"])
-            self.assertEqual([entry["id"] for entry in content], ["NEW1", "OLD1"])
+            self.assertEqual(
+                [entry["id"] for entry in content], ["NEW1", "VID1", "OLD1"]
+            )
             self.assertEqual(content[0]["title"], "Nasi Lemak")
             self.assertEqual(content[0]["categories"], ["breakfast", "main"])
-            self.assertEqual(content[1], existing.to_dict())
+            self.assertEqual(content[1]["title"], "Resepi Dalam Video")
+            self.assertEqual(content[2], existing.to_dict())
             self.assertIn("| Shortcode | Thumbnail | Title | AI categories | Confidence | Reason |", call["pr_body"])
             self.assertIn("NEW1", call["pr_body"])
+            self.assertIn("VID1", call["pr_body"])
             self.assertIn("https://media.test/instagram/NEW1.jpg", call["pr_body"])
+            self.assertIn("https://media.test/instagram/VID1.jpg", call["pr_body"])
             self.assertIn("90%", call["pr_body"])
+            self.assertIn("85%", call["pr_body"])
             self.assertIn("Nothing is published until this PR is reviewed and merged", call["pr_body"])
             self.assertIsNotNone(report.pull_request)
             self.assertEqual(report.pull_request.html_url, "https://github.test/owner/repo/pull/7")
-            self.assertEqual(report.pr_title, "feat(pipeline): add 1 candidate recipe(s)")
+            self.assertEqual(report.pr_title, "feat(pipeline): add 2 candidate recipe(s)")
             self.assertRegex(report.branch, r"^pipeline/ingest-[0-9a-f]{7}$")
 
             # Nothing is published until merge: local main data file is untouched.
@@ -128,6 +155,7 @@ class IngestPipelineTests(unittest.TestCase):
 
             state = StateStore(settings.state_dir).load()
             self.assertTrue(state.is_processed("NEW1"))
+            self.assertTrue(state.is_processed("VID1"))
             self.assertTrue(state.is_processed("PROMO1"))
             self.assertEqual(state.decisions["NEW1"]["status"], "pr_opened")
             self.assertEqual(state.decisions["NEW1"]["kind"], "ingest")
@@ -337,7 +365,7 @@ class IngestPipelineTests(unittest.TestCase):
                 serialize_recipes([make_recipe("OLD1")]), encoding="utf-8"
             )
             bad_settings = replace(settings, data_file=outside_file)
-            source = FakeSource([RawPost("NEW1", "Resepi baru")])
+            source = FakeSource([RawPost("NEW1", "Resepi baru", image_bytes=b"img")])
             ai = FakeAI(
                 {
                     "NEW1": AiResult(
@@ -351,6 +379,7 @@ class IngestPipelineTests(unittest.TestCase):
                     dry_run=True,
                     source=source,
                     ai=ai,
+                    media=FakeMedia(),
                     logger=null_logger(),
                 )
 
@@ -420,6 +449,34 @@ class IngestPipelineTests(unittest.TestCase):
             self.assertIn("NEW2", state.decisions)
             self.assertNotIn("NEW1", state.decisions)
 
+    def test_video_without_cover_image_records_error_and_no_candidate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, _ = make_repo_settings(Path(tmp), [make_recipe("OLD1")])
+            source = FakeSource(
+                [RawPost("NOCOVER", "Video resepi", is_video=True)]
+            )
+            ai = FakeAI(
+                {
+                    "NOCOVER": AiResult(
+                        True, 0.9, "ok", "Video Resepi", ["main"], ["ayam"]
+                    )
+                }
+            )
+            report = run_ingest(
+                settings,
+                dry_run=True,
+                source=source,
+                ai=ai,
+                media=FakeMedia(),
+                now=NOW,
+                logger=null_logger(),
+            )
+            self.assertEqual(report.candidates, [])
+            self.assertEqual(len(report.errors), 1)
+            self.assertIn("NOCOVER", report.errors[0])
+            self.assertIn("no cover/image", report.errors[0])
+            self.assertNotIn(("video", "NOCOVER"), report.skipped)
+
     def test_seen_rejected_and_closed_posts_do_not_reappear(self):
         with tempfile.TemporaryDirectory() as tmp:
             settings, _ = make_repo_settings(Path(tmp), [make_recipe("OLD1")])
@@ -485,7 +542,10 @@ class IngestPipelineTests(unittest.TestCase):
             )
 
             self.assertTrue(report.dry_run)
-            self.assertEqual([recipe.id for recipe in report.candidates], ["SAMPLE001"])
+            self.assertEqual(
+                [recipe.id for recipe in report.candidates],
+                ["SAMPLE001", "SAMPLE003"],
+            )
             self.assertEqual(report.candidates[0].title, "Nasi Ayam Kampung")
             self.assertEqual(report.candidates[0].categories, ["main"])
             self.assertEqual(
@@ -493,20 +553,32 @@ class IngestPipelineTests(unittest.TestCase):
                 "https://media.test/instagram/SAMPLE001.jpg",
             )
             self.assertEqual(report.candidates[0].createdAt, "2026-01-15T09:30:00Z")
+            self.assertEqual(report.candidates[1].title, "Rendang Ayam Cepat")
+            self.assertEqual(
+                report.candidates[1].thumbnailUrl,
+                "https://media.test/instagram/SAMPLE003.jpg",
+            )
+            self.assertEqual(report.candidates[1].createdAt, "2026-01-13T07:15:00Z")
             self.assertEqual([item.shortcode for item in report.rejected], ["SAMPLE002"])
             skipped = {(reason, shortcode) for reason, shortcode in report.skipped}
-            self.assertIn(("video", "SAMPLE003"), skipped)
+            self.assertNotIn(("video", "SAMPLE003"), skipped)
             self.assertIn(("empty_caption", "SAMPLE004"), skipped)
             self.assertIn(("existing", "DQs-8VdExBg"), skipped)
             self.assertEqual(report.errors, [])
             self.assertIsNotNone(report.pr_body)
             self.assertIn("SAMPLE001", report.pr_body)
+            self.assertIn("SAMPLE003", report.pr_body)
             self.assertIn("94%", report.pr_body)
+            self.assertIn("88%", report.pr_body)
             self.assertIn("main", report.pr_body)
             self.assertRegex(report.branch, r"^pipeline/ingest-[0-9a-f]{7}$")
             planned = json.loads(report.planned_content)
-            self.assertEqual([entry["id"] for entry in planned], ["SAMPLE001", "DQs-8VdExBg"])
+            self.assertEqual(
+                [entry["id"] for entry in planned],
+                ["SAMPLE001", "SAMPLE003", "DQs-8VdExBg"],
+            )
             self.assertEqual(planned[0]["thumbnailUrl"], "https://media.test/instagram/SAMPLE001.jpg")
+            self.assertEqual(planned[1]["thumbnailUrl"], "https://media.test/instagram/SAMPLE003.jpg")
 
             # Dry-run never mutates data or state files.
             self.assertEqual(settings.data_file.read_text(encoding="utf-8"), data_before)

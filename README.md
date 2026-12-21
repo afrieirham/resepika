@@ -102,7 +102,7 @@ python3 -m venv .venv
 
 Flow and review gate:
 
-1. `ingest` reads new posts via Instaloader (`IG_PROFILE`, `IG_SESSION_FILE`, state on `STATE_DIR`), skips videos, empty captions, existing recipe ids and shortcodes already seen/rejected/closed in state.
+1. `ingest` reads new posts via Instaloader (`IG_PROFILE`, `IG_SESSION_FILE`, state on `STATE_DIR`), processes both image and video posts using their cover/still image (video files themselves are never downloaded; `download_videos=False` / `download_video_thumbnails=False`), skips empty captions, existing recipe ids and shortcodes already seen/rejected/closed in state.
 2. AI triage excludes obvious non-recipes (controlled JSON with `is_recipe`, `confidence`, `reason`, `title`, `meal_categories`, `ingredients`; invalid output is repaired/retried with backoff). Rejections are saved in state so they do not reappear.
 3. Accepted posts download the image, optimize to a card-sized JPEG (Pillow), upload via boto3 to R2/S3 at `instagram/<shortcode>.jpg`, and build a candidate matching the static schema.
 4. The pipeline opens a review PR against `main` on a `pipeline/ingest-...` branch (via GitHub API; never pushes directly to `main`) with a table of shortcode/thumbnail/title/AI categories/confidence/reason. **Nothing publishes until the PR is merged**; reviewers delete rejects from `data/recipes.json` on the branch or close the PR. Opened/closed/rejected decisions persist in state so posts do not reappear.

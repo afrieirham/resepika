@@ -209,8 +209,9 @@ and run `systemctl daemon-reload` if the symlinked unit files changed.
 
 ## 7. Review PR workflow (publication gate)
 
-1. The timer runs `resepika-pipeline ingest` as root. New non-video posts with
-   captions that are not already in `data/recipes.json` and not recorded in
+1. The timer runs `resepika-pipeline ingest` as root. New image and video posts
+   (video posts use their cover/still image; video files are never downloaded)
+   with captions that are not already in `data/recipes.json` and not recorded in
    `/root/resepika/state/state.json` are sent to AI triage.
 2. Obvious non-recipes/low-confidence posts are recorded as `rejected` in
    `/root/resepika/state/state.json`; they are skipped on future runs.

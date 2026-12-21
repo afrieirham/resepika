@@ -42,13 +42,7 @@ from .models import (
     serialize_recipes,
 )
 from .state import StateStore
-from .storage import (
-    DryRunMediaStore,
-    MediaUploader,
-    StoredMedia,
-    build_image_key,
-    build_public_url,
-)
+from .storage import DryRunMediaStore, MediaUploader
 
 
 @dataclass
@@ -420,9 +414,6 @@ def _run_ingest_inner(
 
     for post in source.iter_posts():
         shortcode = post.shortcode
-        if post.is_video:
-            report.skipped.append(("video", shortcode))
-            continue
         caption = (post.caption or "").strip()
         if not caption:
             report.skipped.append(("empty_caption", shortcode))
@@ -490,36 +481,22 @@ def _run_ingest_inner(
             try:
                 image_bytes = source.fetch_image(post)
             except Exception as exc:
-                message = f"{shortcode}: image fetch failed: {exc}"
+                message = f"{shortcode}: cover/image fetch failed: {exc}"
                 logger.warning(message)
                 report.errors.append(message)
                 continue
-
-        stored: StoredMedia
         if image_bytes is None:
-            if not dry_run:
-                message = f"{shortcode}: no image bytes available; skipping for retry"
-                logger.error(message)
-                report.errors.append(message)
-                continue
-            if hasattr(media_store, "plan"):
-                stored = media_store.plan(shortcode)
-            else:
-                key = build_image_key(shortcode)
-                stored = StoredMedia(
-                    key=key,
-                    url=build_public_url(settings.public_media_url, key),
-                    content=b"",
-                    uploaded=False,
-                )
-        else:
-            try:
-                stored = media_store.upload(shortcode, image_bytes)
-            except Exception as exc:
-                message = f"{shortcode}: media upload failed: {exc}"
-                logger.error(message)
-                report.errors.append(message)
-                continue
+            message = f"{shortcode}: no cover/image available; skipping for retry"
+            logger.error(message)
+            report.errors.append(message)
+            continue
+        try:
+            stored = media_store.upload(shortcode, image_bytes)
+        except Exception as exc:
+            message = f"{shortcode}: media upload failed: {exc}"
+            logger.error(message)
+            report.errors.append(message)
+            continue
 
         recipe = build_candidate_recipe(
             shortcode=shortcode,

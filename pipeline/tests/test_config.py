@@ -14,7 +14,7 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(settings.categories_file, root / "data" / "categories.json")
             self.assertEqual(settings.state_dir, root / ".pipeline-state")
             self.assertEqual(settings.ig_profile, "khairulaming")
-            self.assertEqual(settings.ig_max_posts, 20)
+            self.assertIsNone(settings.ig_max_posts)
             self.assertEqual(settings.ig_session_file, root / ".pipeline-state" / "instagram-session")
             self.assertEqual(settings.ai_model, "opencode-go/deepseek-v4.1-flash")
             self.assertEqual(settings.ai_base_url, "https://opencode.ai/go/v1")
@@ -87,7 +87,7 @@ class ConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             invalid = [
-                ("IG_MAX_POSTS", "0"),
+                ("IG_MAX_POSTS", "-1"),
                 ("AI_TIMEOUT_SECONDS", "0"),
                 ("AI_MAX_ATTEMPTS", "0"),
                 ("AI_BACKOFF_BASE_SECONDS", "-1"),
@@ -109,12 +109,14 @@ class ConfigTests(unittest.TestCase):
                     "AI_MIN_RECIPE_CONFIDENCE": "1",
                     "THUMBNAIL_JPEG_QUALITY": "95",
                     "ENRICH_LIMIT": "0",
+                    "IG_MAX_POSTS": "0",
                 },
                 repo_root=root,
             )
             self.assertEqual(valid.ai_min_confidence, 1.0)
             self.assertEqual(valid.thumbnail_jpeg_quality, 95)
             self.assertEqual(valid.enrich_limit, 0)
+            self.assertEqual(valid.ig_max_posts, 0)
 
     def test_live_config_lists_missing_env(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -40,7 +40,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="JSON fixture of posts; implies offline dry-run (no external calls)",
     )
-    ingest.add_argument("--max-posts", type=int, default=None)
+    ingest.add_argument(
+        "--max-posts",
+        type=int,
+        default=None,
+        help="Optional raw-feed scan cap for backfill/safety (0/unset = no cap)",
+    )
     ingest.add_argument("--profile", default=None)
     ingest.add_argument("--data-file", type=Path, default=None)
     ingest.add_argument("--state-dir", type=Path, default=None)

@@ -68,9 +68,10 @@ file and will accept labels case-insensitively, mapping them to ids.
   `List.tsx` for now (deferred frontend work); the page keeps the original
   `main` card/list layout while search continues to cover caption, ingredients
   and categories.
-- `/[term]` static term routes still pre-render 49 term pages (the build
-  reports 52/52 static pages generated including index/404) using the same
-  initial query as before (`nasi-ayam` becomes `nasi ayam`).
+- `/[term]` static term routes still pre-render 49 term pages (Next reports
+  52/52 static page entries including `_app`; exported HTML is 49 terms +
+  index/404) using the same initial query as before (`nasi-ayam` becomes
+  `nasi ayam`).
 
 ## Pipeline/AI contract
 
@@ -105,6 +106,11 @@ Validation/repair rules:
   deduped case-insensitively).
 - Posts are rejected if `is_recipe` is false or `confidence` is below
   `AI_MIN_RECIPE_CONFIDENCE` (default `0.5`).
+- Ingest includes both image and video posts. Video posts use their cover/still
+  image (Instaloader `Post.url` → `display_url`, with `.mp4`/non-image guards);
+  actual video files are never downloaded (`download_videos=False`,
+  `download_video_thumbnails=False`). A post with no usable cover image is
+  surfaced as a per-post error rather than proposing broken media.
 
 ## Pipeline state and review gate
 
@@ -125,6 +131,19 @@ container rootfs and backed up via Incus snapshots). `state.json`:
 - `ai_cache["<shortcode>:<sha256(caption)>"]` — cached normalized AI results.
   Enrichment uses the same cache so unchanged captions do not re-call AI;
   editing a caption changes the hash and allows re-analysis.
+- `ingest_cursor` — incremental feed watermark:
+  `boundary_shortcode`/`boundary_date_utc` (newest chronological post at the
+  last successful scan), `frontier_shortcodes` (top raw feed window for
+  deleted-boundary fallback), `pinned_shortcodes` (out-of-order/pinned top
+  posts skipped instead of stopping early), `profile`, and
+  `last_successful_scan_at`. `profile.get_posts()` is scanned newest-first and
+  stops at the saved boundary; pinned/old posts are skipped without stopping
+  early, a deleted boundary falls back to the known frontier/date, and the
+  cursor is only advanced after a fully successful scan with no per-post
+  errors (failed/partial runs resume via `seen`/`rejected` state and retry
+  unprocessed posts). First run with no cursor scans full feed history unless
+  the explicit `IG_MAX_POSTS`/`--max-posts` cap is set (`0`/unset = no cap);
+  a capped partial scan does not advance the cursor.
 
 The pipeline never pushes to `main`: it creates a content-addressed branch
 `pipeline/<ingest|enrich>-<content digest>` via the GitHub API, commits

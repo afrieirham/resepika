@@ -449,6 +449,176 @@ class IngestPipelineTests(unittest.TestCase):
             self.assertIn("NEW2", state.decisions)
             self.assertNotIn("NEW1", state.decisions)
 
+    def test_dry_run_fixture_with_cover_url_only_previews_planned_media(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, _ = make_repo_settings(Path(tmp), [make_recipe("OLD1")])
+            fixture = Path(tmp) / "fixture.json"
+            fixture.write_text(
+                json.dumps(
+                    [
+                        {
+                            "shortcode": "URL1",
+                            "caption": "Video resepi dengan cover jauh",
+                            "is_video": True,
+                            "date_utc": "2026-01-20T00:00:00Z",
+                            "image_url": "https://cdn.test/cover.webp",
+                            "ai_result": {
+                                "is_recipe": True,
+                                "confidence": 0.9,
+                                "reason": "ok",
+                                "title": "Video Cover Jauh",
+                                "meal_categories": ["main"],
+                                "ingredients": ["ayam"],
+                            },
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            report = run_ingest(
+                settings,
+                fixture_path=fixture,
+                now=NOW,
+                logger=null_logger(),
+            )
+            self.assertEqual(report.errors, [])
+            self.assertEqual([recipe.id for recipe in report.candidates], ["URL1"])
+            self.assertEqual(
+                report.candidates[0].thumbnailUrl,
+                "https://media.test/instagram/URL1.jpg",
+            )
+
+    def test_ingest_persists_cursor_after_success_and_passes_it_next_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, _ = make_repo_settings(Path(tmp), [make_recipe("OLD1")])
+            state_store = StateStore(settings.state_dir)
+            scan_cursor = {
+                "boundary_shortcode": "NEW1",
+                "boundary_date_utc": "2026-01-01T00:00:00Z",
+                "frontier_shortcodes": ["NEW1", "OLD1"],
+                "pinned_shortcodes": [],
+            }
+            source = FakeSource(
+                [RawPost("NEW1", "Resepi baru", image_bytes=b"img")],
+                scan_cursor=scan_cursor,
+            )
+            ai = FakeAI(
+                {
+                    "NEW1": AiResult(
+                        True, 0.9, "ok", "Resepi Baru", ["main"], ["ayam"]
+                    )
+                }
+            )
+            run_ingest(
+                settings,
+                source=source,
+                ai=ai,
+                media=FakeMedia(),
+                publisher=FakePublisher(),
+                state_store=state_store,
+                now=NOW,
+                logger=null_logger(),
+            )
+            self.assertEqual(source.received_cursors, [{}])
+            saved = state_store.load()
+            self.assertEqual(saved.ingest_cursor["boundary_shortcode"], "NEW1")
+            self.assertEqual(
+                saved.ingest_cursor["frontier_shortcodes"], ["NEW1", "OLD1"]
+            )
+            self.assertEqual(saved.ingest_cursor["profile"], "testprofile")
+            self.assertEqual(
+                saved.ingest_cursor["last_successful_scan_at"],
+                "2026-01-02T03:04:05Z",
+            )
+
+            source2 = FakeSource([], scan_cursor=scan_cursor)
+            run_ingest(
+                settings,
+                source=source2,
+                ai=FakeAI({}),
+                media=FakeMedia(),
+                publisher=FakePublisher(),
+                state_store=state_store,
+                now=NOW,
+                logger=null_logger(),
+            )
+            self.assertEqual(
+                source2.received_cursors[0]["boundary_shortcode"], "NEW1"
+            )
+
+    def test_failed_scan_does_not_advance_cursor_and_resumes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, _ = make_repo_settings(Path(tmp), [make_recipe("OLD1")])
+            state_store = StateStore(settings.state_dir)
+            old_cursor = {
+                "boundary_shortcode": "OLD1",
+                "boundary_date_utc": "2025-12-31T00:00:00Z",
+                "frontier_shortcodes": ["OLD1"],
+                "pinned_shortcodes": [],
+                "profile": "testprofile",
+                "last_successful_scan_at": "2026-01-01T00:00:00Z",
+            }
+            state = PipelineState(ingest_cursor=old_cursor)
+            state_store.save(state)
+            new_cursor = {
+                "boundary_shortcode": "NEW1",
+                "boundary_date_utc": "2026-01-02T00:00:00Z",
+                "frontier_shortcodes": ["NEW1", "OLD1"],
+                "pinned_shortcodes": [],
+            }
+            source = FakeSource(
+                [RawPost("ERR1", "Resepi telur", image_bytes=b"img")],
+                scan_cursor=new_cursor,
+            )
+            ai_fail = FakeAI({"ERR1": AIClientError("timeout")})
+            report_fail = run_ingest(
+                settings,
+                source=source,
+                ai=ai_fail,
+                media=FakeMedia(),
+                publisher=FakePublisher(),
+                state_store=state_store,
+                now=NOW,
+                logger=null_logger(),
+            )
+            self.assertTrue(report_fail.errors)
+            self.assertEqual(source.received_cursors[0]["boundary_shortcode"], "OLD1")
+            after_fail = state_store.load()
+            self.assertEqual(after_fail.ingest_cursor["boundary_shortcode"], "OLD1")
+            self.assertNotIn("ERR1", after_fail.decisions)
+
+            source_retry = FakeSource(
+                [RawPost("ERR1", "Resepi telur", image_bytes=b"img")],
+                scan_cursor={
+                    **new_cursor,
+                    "boundary_shortcode": "ERR1",
+                },
+            )
+            ai_ok = FakeAI(
+                {
+                    "ERR1": AiResult(
+                        True, 0.9, "ok", "Telur Goreng", ["breakfast"], ["telur"]
+                    )
+                }
+            )
+            report_ok = run_ingest(
+                settings,
+                source=source_retry,
+                ai=ai_ok,
+                media=FakeMedia(),
+                publisher=FakePublisher(),
+                state_store=state_store,
+                now=NOW,
+                logger=null_logger(),
+            )
+            self.assertEqual(report_ok.errors, [])
+            self.assertEqual(
+                source_retry.received_cursors[0]["boundary_shortcode"], "OLD1"
+            )
+            after_ok = state_store.load()
+            self.assertEqual(after_ok.ingest_cursor["boundary_shortcode"], "ERR1")
+            self.assertIn("ERR1", after_ok.decisions)
+
     def test_video_without_cover_image_records_error_and_no_candidate(self):
         with tempfile.TemporaryDirectory() as tmp:
             settings, _ = make_repo_settings(Path(tmp), [make_recipe("OLD1")])

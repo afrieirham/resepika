@@ -98,8 +98,9 @@ incus exec resepika -- chmod 600 /root/resepika/config/pipeline.env
   `STATE_DIR=/root/resepika/state`.
 - **OpenCode Go / AI**: `AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL`
   (default `opencode-go/deepseek-v4.1-flash`), retry/confidence settings.
-- **Instagram**: `IG_PROFILE`, `IG_SESSION_FILE=/root/resepika/state/instagram-session`,
-  `IG_MAX_POSTS`.
+- **Instagram**: `IG_PROFILE`, `IG_SESSION_FILE`, optional `IG_MAX_POSTS`
+  (raw-feed cap for explicit backfill/safety; `0`/unset = no cap — normal runs
+  use the incremental state cursor).
 - **R2/S3**: `R2_ENDPOINT_URL`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`,
   `R2_BUCKET`, `R2_REGION`, `PUBLIC_MEDIA_URL` (plus `S3_*` aliases). Make the
   bucket publicly readable on `PUBLIC_MEDIA_URL`; thumbnails are uploaded to
@@ -212,7 +213,12 @@ and run `systemctl daemon-reload` if the symlinked unit files changed.
 1. The timer runs `resepika-pipeline ingest` as root. New image and video posts
    (video posts use their cover/still image; video files are never downloaded)
    with captions that are not already in `data/recipes.json` and not recorded in
-   `/root/resepika/state/state.json` are sent to AI triage.
+   `/root/resepika/state/state.json` are sent to AI triage. An incremental
+   cursor in `/root/resepika/state/state.json` (`ingest_cursor`) scans newest-first
+   only until the last successful boundary (pinned posts and deleted boundaries
+   handled; first run scans full history; cursor advances only after a clean
+   successful scan). `IG_MAX_POSTS`/`--max-posts` is only an optional
+   backfill/safety cap (`0`/unset = no cap).
 2. Obvious non-recipes/low-confidence posts are recorded as `rejected` in
    `/root/resepika/state/state.json`; they are skipped on future runs.
 3. Accepted posts get an optimized JPEG thumbnail uploaded to

@@ -148,6 +148,14 @@ class StateTests(unittest.TestCase):
                 {"is_recipe": True, "title": "Pertama"},
                 now="2026-01-01T00:00:00Z",
             )
+            state.ingest_cursor = {
+                "boundary_shortcode": "SC1",
+                "boundary_date_utc": "2026-01-01T00:00:00Z",
+                "frontier_shortcodes": ["SC1", "SC0"],
+                "pinned_shortcodes": ["PIN1"],
+                "profile": "khairulaming",
+                "last_successful_scan_at": "2026-01-01T00:00:00Z",
+            }
             store.save(state)
 
             self.assertEqual(stat.S_IMODE(store.path.stat().st_mode), 0o600)
@@ -172,8 +180,15 @@ class StateTests(unittest.TestCase):
             self.assertIsNotNone(reloaded.get_ai("AI1", "Resepi pertama"))
             self.assertIsNone(reloaded.get_ai("AI1", "Resepi diubah"))
 
+            self.assertEqual(reloaded.ingest_cursor["boundary_shortcode"], "SC1")
+            self.assertEqual(reloaded.ingest_cursor["frontier_shortcodes"], ["SC1", "SC0"])
+            self.assertEqual(reloaded.ingest_cursor["pinned_shortcodes"], ["PIN1"])
+
             raw = json.loads(store.path.read_text(encoding="utf-8"))
-            self.assertEqual(set(raw.keys()), {"version", "seen", "decisions", "ai_cache"})
+            self.assertEqual(
+                set(raw.keys()),
+                {"version", "seen", "decisions", "ai_cache", "ingest_cursor"},
+            )
 
     def test_caption_hash_is_stable_and_sensitive(self):
         self.assertEqual(caption_hash("  abc  "), caption_hash("abc"))
@@ -189,11 +204,23 @@ class StateTests(unittest.TestCase):
                 '{"seen": []}',
                 '{"decisions": {"A": "bad"}}',
                 '{"ai_cache": []}',
+                '{"ingest_cursor": []}',
+                '{"ingest_cursor": {"frontier_shortcodes": "x"}}',
+                '{"ingest_cursor": {"boundary_shortcode": 123}}',
             ):
                 store.path.write_text(content, encoding="utf-8")
                 with self.assertRaises(DataValidationError):
                     store.load()
                 self.assertEqual(store.path.read_text(encoding="utf-8"), content)
+
+    def test_state_without_ingest_cursor_defaults_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StateStore(Path(tmp))
+            store.path.write_text(
+                '{"version": 1, "seen": {}, "decisions": {}, "ai_cache": {}}',
+                encoding="utf-8",
+            )
+            self.assertEqual(store.load().ingest_cursor, {})
 
     def test_lock_is_exclusive_and_released(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -42,7 +42,13 @@ from .models import (
     serialize_recipes,
 )
 from .state import StateStore
-from .storage import DryRunMediaStore, MediaUploader
+from .storage import (
+    DryRunMediaStore,
+    MediaUploader,
+    StoredMedia,
+    build_image_key,
+    build_public_url,
+)
 
 
 @dataclass
@@ -408,11 +414,12 @@ def _run_ingest_inner(
     )
 
     report = IngestReport(dry_run=dry_run)
+    cursor = state.ingest_cursor if isinstance(state.ingest_cursor, dict) else {}
     existing_ids = {recipe.id for recipe in recipes}
     handled: set[str] = set(existing_ids)
     candidate_digests: dict[str, str] = {}
 
-    for post in source.iter_posts():
+    for post in source.iter_posts(cursor=cursor):
         shortcode = post.shortcode
         caption = (post.caption or "").strip()
         if not caption:
@@ -485,18 +492,33 @@ def _run_ingest_inner(
                 logger.warning(message)
                 report.errors.append(message)
                 continue
+        stored: StoredMedia
         if image_bytes is None:
-            message = f"{shortcode}: no cover/image available; skipping for retry"
-            logger.error(message)
-            report.errors.append(message)
-            continue
-        try:
-            stored = media_store.upload(shortcode, image_bytes)
-        except Exception as exc:
-            message = f"{shortcode}: media upload failed: {exc}"
-            logger.error(message)
-            report.errors.append(message)
-            continue
+            if dry_run and post.image_url:
+                plan = getattr(media_store, "plan", None)
+                if callable(plan):
+                    stored = plan(shortcode)
+                else:
+                    key = build_image_key(shortcode)
+                    stored = StoredMedia(
+                        key=key,
+                        url=build_public_url(settings.public_media_url, key),
+                        content=b"",
+                        uploaded=False,
+                    )
+            else:
+                message = f"{shortcode}: no cover/image available; skipping for retry"
+                logger.error(message)
+                report.errors.append(message)
+                continue
+        else:
+            try:
+                stored = media_store.upload(shortcode, image_bytes)
+            except Exception as exc:
+                message = f"{shortcode}: media upload failed: {exc}"
+                logger.error(message)
+                report.errors.append(message)
+                continue
 
         recipe = build_candidate_recipe(
             shortcode=shortcode,
@@ -645,6 +667,17 @@ def _run_ingest_inner(
                 logger.info(
                     "Opened review PR #%s: %s", result.number, result.html_url
                 )
+
+    if not dry_run and not report.errors:
+        scan_cursor = getattr(source, "last_scan_cursor", None)
+        if isinstance(scan_cursor, dict):
+            state.ingest_cursor = {
+                **state.ingest_cursor,
+                **scan_cursor,
+                "profile": settings.ig_profile,
+                "last_successful_scan_at": now_iso,
+            }
+            state_store.save(state)
 
     return report
 

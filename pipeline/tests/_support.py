@@ -82,12 +82,20 @@ class FakeSource:
         self,
         posts: list[RawPost],
         images: dict[str, bytes] | None = None,
+        scan_cursor: dict[str, Any] | None = None,
     ) -> None:
         self.posts = posts
         self.images = images or {}
+        self.scan_cursor = scan_cursor
         self.fetch_calls: list[str] = []
+        self.received_cursors: list[dict[str, Any] | None] = []
+        self.last_scan_cursor: dict[str, Any] | None = None
 
-    def iter_posts(self):
+    def iter_posts(self, cursor=None):
+        self.received_cursors.append(dict(cursor) if isinstance(cursor, dict) else cursor)
+        self.last_scan_cursor = (
+            dict(self.scan_cursor) if isinstance(self.scan_cursor, dict) else None
+        )
         return iter(self.posts)
 
     def fetch_image(self, post: RawPost) -> bytes | None:

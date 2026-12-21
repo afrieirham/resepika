@@ -64,7 +64,7 @@ class CliTests(unittest.TestCase):
             settings, env = make_repo_settings(Path(tmp), [make_recipe("OLD1")])
             for argv in (
                 ["enrich-existing", "--limit=-1", "--dry-run"],
-                ["ingest", "--max-posts", "0", "--dry-run"],
+                ["ingest", "--max-posts=-1", "--dry-run"],
             ):
                 with self.subTest(argv=argv):
                     code = run_cli(argv, env=env, out=lambda *_: None)

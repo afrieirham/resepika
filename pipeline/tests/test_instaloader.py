@@ -2,7 +2,7 @@ import sys
 import tempfile
 import types
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -10,6 +10,7 @@ from resepika_pipeline.http_utils import read_limited
 from resepika_pipeline.instaloader_source import (
     FixtureSource,
     InstaloaderSource,
+    RawPost,
     default_fixture_path,
 )
 
@@ -101,6 +102,226 @@ class InstaloaderSourceTests(unittest.TestCase):
         self.assertTrue(raw_posts[1].is_video)
         self.assertEqual(raw_posts[1].caption, "")
         self.assertEqual(raw_posts[1].image_url, "https://cdn.test/cover2.jpg")
+        self.assertIsNone(source.last_scan_cursor)  # capped before feed end
+
+    def _source_for_posts(self, posts, max_posts=None):
+        loader = FakeLoader(posts)
+        FakeProfileClass.posts = posts
+        FakeProfileClass.loaded_profiles = []
+        fake_module = types.ModuleType("instaloader")
+        fake_module.Profile = FakeProfileClass
+        source = InstaloaderSource(
+            profile="khairulaming",
+            session_file=Path("/tmp/does-not-matter"),
+            max_posts=max_posts,
+            loader=loader,
+        )
+        return source, fake_module
+
+    def test_first_run_without_cursor_scans_full_history_and_builds_cursor(self):
+        base = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        posts = [
+            FakePost(
+                f"SC{i}",
+                f"Caption {i}",
+                date_utc=base + timedelta(days=100 - i),
+                url=f"https://cdn.test/{i}.jpg",
+            )
+            for i in range(25)
+        ]
+        source, fake_module = self._source_for_posts(posts)
+        with mock.patch.dict(sys.modules, {"instaloader": fake_module}):
+            raw_posts = list(source.iter_posts())
+        self.assertEqual(len(raw_posts), 25)
+        cursor = source.last_scan_cursor
+        self.assertIsNotNone(cursor)
+        self.assertEqual(cursor["boundary_shortcode"], "SC0")
+        self.assertEqual(cursor["boundary_date_utc"], "2026-04-11T00:00:00Z")
+        self.assertEqual(cursor["frontier_shortcodes"][0], "SC0")
+        self.assertEqual(len(cursor["frontier_shortcodes"]), 25)
+        self.assertEqual(cursor["pinned_shortcodes"], [])
+
+    def test_incremental_scan_stops_at_boundary_and_skips_pinned_posts(self):
+        posts = [
+            FakePost(
+                "PIN1",
+                "Pinned",
+                date_utc=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                url="https://cdn.test/pin.jpg",
+            ),
+            FakePost(
+                "NEW2",
+                "New two",
+                date_utc=datetime(2026, 5, 3, tzinfo=timezone.utc),
+                url="https://cdn.test/new2.jpg",
+            ),
+            FakePost(
+                "NEW1",
+                "New one",
+                date_utc=datetime(2026, 5, 2, tzinfo=timezone.utc),
+                url="https://cdn.test/new1.jpg",
+            ),
+            FakePost(
+                "SC3",
+                "Boundary",
+                date_utc=datetime(2026, 5, 1, tzinfo=timezone.utc),
+                url="https://cdn.test/3.jpg",
+            ),
+            FakePost(
+                "SC4",
+                "Old",
+                date_utc=datetime(2026, 4, 30, tzinfo=timezone.utc),
+                url="https://cdn.test/4.jpg",
+            ),
+        ]
+        source, fake_module = self._source_for_posts(posts)
+        cursor = {
+            "boundary_shortcode": "SC3",
+            "boundary_date_utc": "2026-05-01T00:00:00Z",
+            "frontier_shortcodes": ["PIN1", "SC3", "SC4"],
+            "pinned_shortcodes": ["PIN1"],
+        }
+        with mock.patch.dict(sys.modules, {"instaloader": fake_module}):
+            raw_posts = list(source.iter_posts(cursor=cursor))
+        self.assertEqual([post.shortcode for post in raw_posts], ["NEW2", "NEW1"])
+        new_cursor = source.last_scan_cursor
+        self.assertEqual(new_cursor["boundary_shortcode"], "NEW2")
+        self.assertEqual(new_cursor["boundary_date_utc"], "2026-05-03T00:00:00Z")
+        self.assertEqual(new_cursor["pinned_shortcodes"], ["PIN1"])
+        self.assertIn("SC3", new_cursor["frontier_shortcodes"])
+
+    def test_deleted_boundary_falls_back_to_known_frontier(self):
+        posts = [
+            FakePost(
+                "PIN1",
+                "Pinned",
+                date_utc=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                url="https://cdn.test/pin.jpg",
+            ),
+            FakePost(
+                "NEW1",
+                "New one",
+                date_utc=datetime(2026, 5, 2, tzinfo=timezone.utc),
+                url="https://cdn.test/new1.jpg",
+            ),
+            FakePost(
+                "OLD1",
+                "Old one",
+                date_utc=datetime(2026, 4, 30, tzinfo=timezone.utc),
+                url="https://cdn.test/old1.jpg",
+            ),
+            FakePost(
+                "OLD2",
+                "Old two",
+                date_utc=datetime(2026, 4, 29, tzinfo=timezone.utc),
+                url="https://cdn.test/old2.jpg",
+            ),
+        ]
+        source, fake_module = self._source_for_posts(posts)
+        cursor = {
+            "boundary_shortcode": "GONE",
+            "boundary_date_utc": "2026-05-01T00:00:00Z",
+            "frontier_shortcodes": ["GONE", "OLD1", "OLD2"],
+            "pinned_shortcodes": ["PIN1"],
+        }
+        with mock.patch.dict(sys.modules, {"instaloader": fake_module}):
+            raw_posts = list(source.iter_posts(cursor=cursor))
+        self.assertEqual([post.shortcode for post in raw_posts], ["NEW1"])
+        self.assertEqual(source.last_scan_cursor["boundary_shortcode"], "NEW1")
+
+    def test_zero_or_unset_max_posts_scans_full_feed(self):
+        posts = [
+            FakePost(
+                f"S{i}",
+                f"Caption {i}",
+                date_utc=datetime(2026, 1, 20 - i, tzinfo=timezone.utc),
+                url=f"https://cdn.test/{i}.jpg",
+            )
+            for i in range(5)
+        ]
+        for max_posts in (None, 0):
+            with self.subTest(max_posts=max_posts):
+                source, fake_module = self._source_for_posts(
+                    posts, max_posts=max_posts
+                )
+                with mock.patch.dict(sys.modules, {"instaloader": fake_module}):
+                    raw_posts = list(source.iter_posts())
+                self.assertEqual(len(raw_posts), 5)
+                self.assertIsNotNone(source.last_scan_cursor)
+
+    def test_fetch_image_refuses_video_url_and_non_image_response(self):
+        source, _ = self._source_for_posts([], max_posts=None)
+        with mock.patch(
+            "urllib.request.urlopen",
+            side_effect=AssertionError("should not request video URL"),
+        ):
+            self.assertIsNone(
+                source.fetch_image(
+                    RawPost(
+                        "VID",
+                        "video",
+                        image_url="https://cdn.test/clip.mp4",
+                    )
+                )
+            )
+
+        class NonImageResponse:
+            headers = {"Content-Type": "video/mp4"}
+
+            def geturl(self):
+                return "https://cdn.test/cover"
+
+            def read(self, size):
+                raise AssertionError("should not read non-image body")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with mock.patch(
+            "urllib.request.urlopen", return_value=NonImageResponse()
+        ):
+            self.assertIsNone(
+                source.fetch_image(
+                    RawPost(
+                        "VID2",
+                        "video",
+                        image_url="https://cdn.test/cover",
+                    )
+                )
+            )
+
+        class ImageResponse:
+            headers = {"Content-Type": "image/webp"}
+
+            def __init__(self):
+                self.chunks = [b"webp-bytes"]
+
+            def geturl(self):
+                return "https://cdn.test/cover.webp"
+
+            def read(self, size):
+                return self.chunks.pop(0) if self.chunks else b""
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with mock.patch("urllib.request.urlopen", return_value=ImageResponse()):
+            self.assertEqual(
+                source.fetch_image(
+                    RawPost(
+                        "VID3",
+                        "video",
+                        image_url="https://cdn.test/cover.webp",
+                    )
+                ),
+                b"webp-bytes",
+            )
 
     def test_video_posts_use_cover_image_url_with_fallback_and_mp4_guard(self):
         posts = [

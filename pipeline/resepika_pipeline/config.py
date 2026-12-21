@@ -35,6 +35,16 @@ def _int(env: Mapping[str, str], name: str, default: int) -> int:
         raise ConfigError(f"{name} must be an integer, got {raw!r}") from exc
 
 
+def _optional_int(env: Mapping[str, str], name: str) -> int | None:
+    raw = _clean(env, name)
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{name} must be an integer, got {raw!r}") from exc
+
+
 def _float(env: Mapping[str, str], name: str, default: float) -> float:
     raw = _clean(env, name)
     if raw is None:
@@ -63,7 +73,7 @@ class Settings:
 
     ig_profile: str
     ig_session_file: Path
-    ig_max_posts: int
+    ig_max_posts: int | None
 
     ai_base_url: str
     ai_api_key: str | None
@@ -133,7 +143,7 @@ class Settings:
                 repo_root,
                 state_dir / "instagram-session",
             ),
-            ig_max_posts=_int(env, "IG_MAX_POSTS", 20),
+            ig_max_posts=_optional_int(env, "IG_MAX_POSTS"),
             ai_base_url=_clean(env, "AI_BASE_URL", DEFAULT_AI_BASE_URL) or DEFAULT_AI_BASE_URL,
             ai_api_key=_clean(env, "AI_API_KEY"),
             ai_model=_clean(env, "AI_MODEL", DEFAULT_AI_MODEL) or DEFAULT_AI_MODEL,
@@ -179,8 +189,11 @@ class Settings:
         return settings
 
     def validate_ranges(self) -> None:
+        if self.ig_max_posts is not None and self.ig_max_posts < 0:
+            raise ConfigError(
+                f"IG_MAX_POSTS must be >= 0 (0/unset = no cap), got {self.ig_max_posts!r}"
+            )
         checks = [
-            ("IG_MAX_POSTS", self.ig_max_posts, self.ig_max_posts >= 1, ">= 1"),
             (
                 "AI_TIMEOUT_SECONDS",
                 self.ai_timeout_seconds,

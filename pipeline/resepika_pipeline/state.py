@@ -30,6 +30,7 @@ class PipelineState:
     seen: dict[str, dict[str, Any]] = field(default_factory=dict)
     decisions: dict[str, dict[str, Any]] = field(default_factory=dict)
     ai_cache: dict[str, dict[str, Any]] = field(default_factory=dict)
+    ingest_cursor: dict[str, Any] = field(default_factory=dict)
     version: int = 1
 
     def to_dict(self) -> dict[str, Any]:
@@ -38,6 +39,7 @@ class PipelineState:
             "seen": self.seen,
             "decisions": self.decisions,
             "ai_cache": self.ai_cache,
+            "ingest_cursor": self.ingest_cursor,
         }
 
     @classmethod
@@ -60,10 +62,32 @@ class PipelineState:
                     )
             return value
 
+        cursor = raw.get("ingest_cursor", {})
+        if not isinstance(cursor, dict):
+            raise DataValidationError("State section 'ingest_cursor' must be an object")
+        normalized_cursor = dict(cursor) if "ingest_cursor" in raw else {}
+        for key in ("boundary_shortcode", "boundary_date_utc", "profile", "last_successful_scan_at"):
+            value = normalized_cursor.get(key)
+            if value is not None and not isinstance(value, str):
+                raise DataValidationError(
+                    f"State ingest_cursor.{key} must be a string or null"
+                )
+        for key in ("frontier_shortcodes", "pinned_shortcodes"):
+            value = normalized_cursor.get(key, [])
+            if not isinstance(value, list) or not all(
+                isinstance(item, str) for item in value
+            ):
+                raise DataValidationError(
+                    f"State ingest_cursor.{key} must be an array of strings"
+                )
+            if normalized_cursor:
+                normalized_cursor[key] = value
+
         return cls(
             seen=mapping("seen"),
             decisions=mapping("decisions"),
             ai_cache=mapping("ai_cache"),
+            ingest_cursor=normalized_cursor,
             version=version,
         )
 

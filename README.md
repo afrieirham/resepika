@@ -8,7 +8,7 @@ Koleksi resepi daripada akaun Instagram [@khairulaming](https://instagram.com/kh
 - Carian teks penuh di sisi klien menggunakan [MiniSearch](https://github.com/lucaong/minisearch) atas `title`, `caption`, `ingredients` dan `categories` — prefix + fuzzy, field boosting, input didebounce ~300ms.
 - Penapis kategori hidangan dan chips "Semua" **belum dipaparkan di UI buat masa ini** (ditangguhkan sehingga kerja frontend seterusnya); model data `categories`, `data/categories.json`, helper carian/penapis dan sokongan pipeline dikekalkan untuk kegunaan kemudian.
 - Cuplikan kapsyen pada kad resepi juga **tidak dipaparkan buat masa ini**; kapsyen penuh kekal dalam data dan masih diindeks oleh carian MiniSearch. Kad resepi kekal seperti susun atur asal `main`.
-- Laluan penapis statik `/[term]` (cth. `/nasi-ayam`) masih dijana sebagai halaman statik (49 laluan term; `pnpm build` melaporkan 52/52 halaman statik termasuk index/404) dengan carian MiniSearch yang sama.
+- Laluan penapis statik `/[term]` (cth. `/nasi-ayam`) masih dijana sebagai halaman statik (49 laluan term + index/404; Next melaporkan 52/52 termasuk `_app`) dengan carian MiniSearch yang sama.
 - Susun atur senarai, affiliate Shopee dan popunder sedia ada dikekalkan.
 - Pipeline ingestion Python (`pipeline/`) dengan AI triage, upload thumbnail ke R2/S3, gerbang semakan PR GitHub dan mod dry-run offline.
 - Data kekal statik: tiada pangkalan data atau backend semasa runtime. `V2.md` disimpan sebagai spesifikasi sejarah dan **tidak** dilaksanakan.
@@ -102,7 +102,7 @@ python3 -m venv .venv
 
 Flow and review gate:
 
-1. `ingest` reads new posts via Instaloader (`IG_PROFILE`, `IG_SESSION_FILE`, state on `STATE_DIR`), processes both image and video posts using their cover/still image (video files themselves are never downloaded; `download_videos=False` / `download_video_thumbnails=False`), skips empty captions, existing recipe ids and shortcodes already seen/rejected/closed in state.
+1. `ingest` reads new posts via Instaloader (`IG_PROFILE`, `IG_SESSION_FILE`, state on `STATE_DIR`), processes both image and video posts using their cover/still image (video files themselves are never downloaded; `download_videos=False` / `download_video_thumbnails=False`), skips empty captions, existing recipe ids and shortcodes already seen/rejected/closed in state. An incremental cursor/watermark in `state.json` (`ingest_cursor`: newest boundary shortcode/date + frontier/pinned shortcodes) makes each run scan newest-first only until the last successful boundary; pinned posts and deleted boundaries are handled, first run (no cursor) scans full feed history, and the cursor only advances after a clean successful scan (failed/partial runs resume via seen/rejected state records).
 2. AI triage excludes obvious non-recipes (controlled JSON with `is_recipe`, `confidence`, `reason`, `title`, `meal_categories`, `ingredients`; invalid output is repaired/retried with backoff). Rejections are saved in state so they do not reappear.
 3. Accepted posts download the image, optimize to a card-sized JPEG (Pillow), upload via boto3 to R2/S3 at `instagram/<shortcode>.jpg`, and build a candidate matching the static schema.
 4. The pipeline opens a review PR against `main` on a `pipeline/ingest-...` branch (via GitHub API; never pushes directly to `main`) with a table of shortcode/thumbnail/title/AI categories/confidence/reason. **Nothing publishes until the PR is merged**; reviewers delete rejects from `data/recipes.json` on the branch or close the PR. Opened/closed/rejected decisions persist in state so posts do not reappear.
@@ -114,7 +114,7 @@ All runtime configuration is environment based (no secrets committed; see [`depl
 
 - `STATE_DIR` — persistent state/AI cache/session directory (default `.pipeline-state/`, gitignored).
 - Path overrides: `RESEPIKA_DATA_FILE` (default `data/recipes.json`) and `RESEPIKA_CATEGORIES_FILE` (default `data/categories.json`).
-- Instagram: `IG_PROFILE`, `IG_SESSION_FILE`, `IG_MAX_POSTS`.
+- Instagram: `IG_PROFILE`, `IG_SESSION_FILE`, optional `IG_MAX_POSTS` (raw-feed cap for explicit backfill/safety only; `0`/unset = no cap, normal runs use the incremental cursor; `--max-posts` CLI override).
 - AI (OpenCode Go, OpenAI-compatible): `AI_BASE_URL` (include `/v1`; pipeline appends `/chat/completions`), `AI_API_KEY`, `AI_MODEL` (default `opencode-go/deepseek-v4.1-flash`), `AI_MIN_RECIPE_CONFIDENCE`, retry/backoff vars.
 - Media R2/S3: `R2_ENDPOINT_URL`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, `R2_REGION`, `PUBLIC_MEDIA_URL` (`S3_*` aliases supported), `THUMBNAIL_MAX_SIZE`, `THUMBNAIL_JPEG_QUALITY`.
 - GitHub: `GITHUB_TOKEN` (Contents + Pull requests read/write), `GITHUB_REPOSITORY`, `GITHUB_BASE_BRANCH=main`, `GITHUB_REVIEW_BRANCH_PREFIX=pipeline`, `GITHUB_MAX_ATTEMPTS`, `GITHUB_BACKOFF_BASE_SECONDS`.

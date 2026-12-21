@@ -17,6 +17,7 @@ from .models import require_shortcode
 
 
 _VIDEO_URL_EXTENSIONS = (".mp4", ".m4v", ".mov", ".webm")
+CURSOR_FRONTIER_LIMIT = 25
 
 
 def _looks_like_video_url(url: str) -> bool:
@@ -65,7 +66,9 @@ class RawPost:
 
 
 class PostSource(Protocol):
-    def iter_posts(self) -> Iterator[RawPost]: ...
+    def iter_posts(
+        self, cursor: dict[str, Any] | None = None
+    ) -> Iterator[RawPost]: ...
     def fetch_image(self, post: RawPost) -> bytes | None: ...
 
 
@@ -96,8 +99,12 @@ class FixtureSource:
         if not isinstance(raw_posts, list):
             raise ValueError("Fixture must be a JSON array or an object with a 'posts' array")
         self._posts = raw_posts
+        self.last_scan_cursor: dict[str, Any] | None = None
 
-    def iter_posts(self) -> Iterator[RawPost]:
+    def iter_posts(
+        self, cursor: dict[str, Any] | None = None
+    ) -> Iterator[RawPost]:
+        self.last_scan_cursor = None
         for item in self._posts:
             if not isinstance(item, dict):
                 raise ValueError("Each fixture post must be a JSON object")
@@ -146,17 +153,20 @@ class InstaloaderSource:
         *,
         profile: str,
         session_file: Path,
-        max_posts: int = 20,
+        max_posts: int | None = None,
         state_dir: Path | None = None,
         loader: Any | None = None,
         logger: logging.Logger | None = None,
     ) -> None:
         self.profile = profile
         self.session_file = Path(session_file)
-        self.max_posts = max(1, max_posts)
+        self.max_posts = (
+            max_posts if max_posts is not None and max_posts > 0 else None
+        )
         self.state_dir = Path(state_dir) if state_dir else self.session_file.parent
         self._loader = loader
         self.logger = logger or logging.getLogger("resepika_pipeline.instaloader")
+        self.last_scan_cursor: dict[str, Any] | None = None
 
     def _create_loader(self) -> Any:
         try:
@@ -204,26 +214,152 @@ class InstaloaderSource:
 
         return instaloader.Profile.from_username(loader.context, self.profile)
 
-    def iter_posts(self) -> Iterator[RawPost]:
+    @staticmethod
+    def _build_scan_cursor(
+        records: list[dict[str, Any]],
+        previous_cursor: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        if not records:
+            if isinstance(previous_cursor, dict) and (
+                previous_cursor.get("boundary_shortcode")
+                or previous_cursor.get("boundary_date_utc")
+            ):
+                return {
+                    "boundary_shortcode": previous_cursor.get("boundary_shortcode"),
+                    "boundary_date_utc": previous_cursor.get("boundary_date_utc"),
+                    "frontier_shortcodes": list(
+                        previous_cursor.get("frontier_shortcodes") or []
+                    ),
+                    "pinned_shortcodes": list(
+                        previous_cursor.get("pinned_shortcodes") or []
+                    ),
+                }
+            return {
+                "boundary_shortcode": None,
+                "boundary_date_utc": None,
+                "frontier_shortcodes": [],
+                "pinned_shortcodes": [],
+            }
+
+        dated = [
+            (index, record)
+            for index, record in enumerate(records)
+            if isinstance(record.get("date_utc"), str) and record["date_utc"]
+        ]
+        if dated:
+            boundary_index, boundary_record = max(
+                dated, key=lambda item: (item[1]["date_utc"], -item[0])
+            )
+            boundary_date = boundary_record["date_utc"]
+            boundary_shortcode = boundary_record["shortcode"]
+            pinned_shortcodes = [
+                record["shortcode"]
+                for record in records[:boundary_index]
+                if not isinstance(record.get("date_utc"), str)
+                or not record.get("date_utc")
+                or record["date_utc"] < boundary_date
+            ]
+        else:
+            boundary_record = records[0]
+            boundary_date = None
+            boundary_shortcode = boundary_record["shortcode"]
+            pinned_shortcodes = []
+
+        return {
+            "boundary_shortcode": boundary_shortcode,
+            "boundary_date_utc": boundary_date,
+            "frontier_shortcodes": [record["shortcode"] for record in records],
+            "pinned_shortcodes": pinned_shortcodes,
+        }
+
+    def iter_posts(
+        self, cursor: dict[str, Any] | None = None
+    ) -> Iterator[RawPost]:
         loader = self._get_loader()
         profile = self._load_profile(loader)
-        for index, post in enumerate(profile.get_posts()):
-            if index >= self.max_posts:
+        self.last_scan_cursor = None
+        cursor = cursor if isinstance(cursor, dict) else {}
+
+        raw_boundary_shortcode = cursor.get("boundary_shortcode")
+        boundary_shortcode = (
+            raw_boundary_shortcode
+            if isinstance(raw_boundary_shortcode, str) and raw_boundary_shortcode
+            else None
+        )
+        raw_boundary_date = cursor.get("boundary_date_utc")
+        boundary_date = (
+            raw_boundary_date
+            if isinstance(raw_boundary_date, str) and raw_boundary_date
+            else None
+        )
+        raw_frontier = cursor.get("frontier_shortcodes")
+        frontier = (
+            {item for item in raw_frontier if isinstance(item, str)}
+            if isinstance(raw_frontier, list)
+            else set()
+        )
+        raw_pinned = cursor.get("pinned_shortcodes")
+        pinned = (
+            {item for item in raw_pinned if isinstance(item, str)}
+            if isinstance(raw_pinned, list)
+            else set()
+        )
+        has_cursor = bool(boundary_shortcode or boundary_date)
+
+        records: list[dict[str, Any]] = []
+        scanned_raw = 0
+        capped = False
+
+        for post in profile.get_posts():
+            if self.max_posts is not None and scanned_raw >= self.max_posts:
+                capped = True
                 break
+            scanned_raw += 1
             shortcode = require_shortcode(str(post.shortcode))
             is_video = bool(getattr(post, "is_video", False))
+            date_utc = _format_date_utc(getattr(post, "date_utc", None))
+            if len(records) < CURSOR_FRONTIER_LIMIT:
+                records.append({"shortcode": shortcode, "date_utc": date_utc})
+
+            if has_cursor:
+                if boundary_shortcode and shortcode == boundary_shortcode:
+                    break
+                if shortcode in pinned:
+                    continue
+                if isinstance(boundary_date, str) and isinstance(date_utc, str):
+                    if date_utc < boundary_date:
+                        if shortcode in frontier:
+                            break
+                        # Older out-of-order/pinned posts are not new work.
+                        continue
+                    if date_utc == boundary_date and shortcode in frontier:
+                        break
+                elif boundary_shortcode and shortcode in frontier:
+                    # No usable dates: fall back to known frontier shortcodes.
+                    break
+
             caption = getattr(post, "caption", None) or ""
             image_url = _cover_image_url(post)
             yield RawPost(
                 shortcode=shortcode,
                 caption=str(caption),
                 is_video=is_video,
-                date_utc=_format_date_utc(getattr(post, "date_utc", None)),
+                date_utc=date_utc,
                 image_url=image_url,
             )
 
+        if not capped:
+            self.last_scan_cursor = self._build_scan_cursor(records, cursor)
+
     def fetch_image(self, post: RawPost) -> bytes | None:
         if not post.image_url:
+            return None
+        if _looks_like_video_url(post.image_url):
+            self.logger.warning(
+                "Refusing to download video URL as cover image for %s: %s",
+                post.shortcode,
+                post.image_url,
+            )
             return None
         request = urllib.request.Request(
             post.image_url,
@@ -237,6 +373,32 @@ class InstaloaderSource:
         )
         try:
             with urllib.request.urlopen(request, timeout=30) as response:
+                final_url = (
+                    response.geturl() if hasattr(response, "geturl") else post.image_url
+                )
+                if final_url and _looks_like_video_url(final_url):
+                    self.logger.warning(
+                        "Refusing to download redirected video URL as cover image for %s: %s",
+                        post.shortcode,
+                        final_url,
+                    )
+                    return None
+                headers = getattr(response, "headers", None)
+                content_type = ""
+                if headers is not None:
+                    content_type = (
+                        (headers.get("Content-Type") or "")
+                        .split(";")[0]
+                        .strip()
+                        .lower()
+                    )
+                if content_type and not content_type.startswith("image/"):
+                    self.logger.warning(
+                        "Refusing non-image cover response for %s (Content-Type: %s)",
+                        post.shortcode,
+                        content_type,
+                    )
+                    return None
                 data = read_limited(response, 25 * 1024 * 1024)
         except (
             urllib.error.URLError,

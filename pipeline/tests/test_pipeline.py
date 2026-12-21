@@ -243,6 +243,50 @@ class IngestPipelineTests(unittest.TestCase):
                 state.get_ai("NEW1", "Resepi baru")
             )
 
+    def test_reconciles_merged_pr_and_stops_future_status_polling(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, _ = make_repo_settings(Path(tmp), [make_recipe("OLD1")])
+            state_store = StateStore(settings.state_dir)
+            state = PipelineState()
+            state.mark_pr_opened(
+                "PRM",
+                "hashm",
+                pr_url="https://github.test/owner/repo/pull/8",
+                branch="pipeline/ingest-abc1234",
+                kind="ingest",
+                now="2026-01-01T00:00:00Z",
+                pr_number=8,
+            )
+            state_store.save(state)
+            publisher = FakePublisher(pr_statuses={8: "merged"})
+            run_ingest(
+                settings,
+                source=FakeSource([]),
+                ai=FakeAI({}),
+                media=FakeMedia(),
+                publisher=publisher,
+                state_store=state_store,
+                now=NOW,
+                logger=null_logger(),
+            )
+            self.assertEqual(publisher.pr_status_calls, [8])
+            reloaded = state_store.load()
+            self.assertEqual(reloaded.decisions["PRM"]["status"], "merged")
+            self.assertTrue(reloaded.is_processed("PRM"))
+
+            publisher_second = FakePublisher()
+            run_ingest(
+                settings,
+                source=FakeSource([]),
+                ai=FakeAI({}),
+                media=FakeMedia(),
+                publisher=publisher_second,
+                state_store=state_store,
+                now=NOW,
+                logger=null_logger(),
+            )
+            self.assertEqual(publisher_second.pr_status_calls, [])
+
     def test_ingest_uses_remote_base_data_to_preserve_newer_recipes(self):
         with tempfile.TemporaryDirectory() as tmp:
             local_recipes = [make_recipe("OLD1", title="Old Local")]

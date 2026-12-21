@@ -74,6 +74,7 @@ class ImageStorageTests(unittest.TestCase):
                     self.assertEqual(result.format, "JPEG")
                     self.assertEqual(result.size, (300, 200))
 
+    @unittest.skipIf(Image is None, "Pillow not installed")
     def test_optimize_image_wraps_unexpected_pillow_errors(self):
         with mock.patch("PIL.Image.open", side_effect=RuntimeError("boom")):
             with self.assertRaises(ImageProcessingError):

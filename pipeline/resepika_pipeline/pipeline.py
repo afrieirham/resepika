@@ -197,6 +197,18 @@ def _reconcile_closed_prs(
                 shortcode,
                 pr_number,
             )
+        elif status == "merged":
+            state.mark_merged(
+                shortcode,
+                caption_digest=decision.get("captionHash"),
+                now=now_iso,
+            )
+            changed = True
+            logger.info(
+                "Marked %s merged (review PR #%s merged; no more status polling)",
+                shortcode,
+                pr_number,
+            )
     if changed:
         state_store.save(state)
 

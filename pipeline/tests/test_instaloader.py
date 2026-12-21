@@ -541,6 +541,23 @@ class InstaloaderSourceTests(unittest.TestCase):
         self.assertIsNone(raw_posts[0].date_utc)
         self.assertEqual(raw_posts[0].image_url, "https://cdn.test/cover.jpg")
 
+    def test_fetch_image_rejects_non_http_and_malformed_urls(self):
+        source, _ = self._source_for_posts([], max_posts=None)
+        with mock.patch(
+            "urllib.request.urlopen",
+            side_effect=AssertionError("should not request non-http URL"),
+        ):
+            for bad_url in (
+                "file:///etc/hostname",
+                "ftp://cdn.test/cover.jpg",
+                "http://[bad",
+            ):
+                with self.subTest(url=bad_url):
+                    with self.assertRaises(CoverImageUnavailableError):
+                        source.fetch_image(
+                            RawPost("BADURL", "video", image_url=bad_url)
+                        )
+
     def test_fetch_image_refuses_video_url_and_non_image_response(self):
         source, _ = self._source_for_posts([], max_posts=None)
         with mock.patch(

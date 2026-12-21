@@ -27,7 +27,10 @@ class CoverImageUnavailableError(RuntimeError):
 
 
 def looks_like_video_url(url: str) -> bool:
-    path = urllib.parse.urlparse(url).path.lower()
+    try:
+        path = urllib.parse.urlparse(url).path.lower()
+    except ValueError:
+        return False
     return path.endswith(_VIDEO_URL_EXTENSIONS)
 
 
@@ -472,17 +475,33 @@ class InstaloaderSource:
             raise CoverImageUnavailableError(
                 f"cover URL for {post.shortcode} is a video file"
             )
-        request = urllib.request.Request(
-            post.image_url,
-            headers={
-                "User-Agent": (
-                    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-                    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
-                ),
-                "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-            },
-        )
         try:
+            parsed_url = urllib.parse.urlparse(post.image_url)
+            hostname = parsed_url.hostname
+        except ValueError as exc:
+            raise CoverImageUnavailableError(
+                f"cover URL for {post.shortcode} is malformed"
+            ) from exc
+        if parsed_url.scheme.lower() not in {"http", "https"} or not hostname:
+            self.logger.warning(
+                "Refusing non-http(s) cover URL for %s: %s",
+                post.shortcode,
+                post.image_url,
+            )
+            raise CoverImageUnavailableError(
+                f"cover URL for {post.shortcode} is not http(s)"
+            )
+        try:
+            request = urllib.request.Request(
+                post.image_url,
+                headers={
+                    "User-Agent": (
+                        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                        "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+                    ),
+                    "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+                },
+            )
             with urllib.request.urlopen(request, timeout=30) as response:
                 final_url = (
                     response.geturl() if hasattr(response, "geturl") else post.image_url

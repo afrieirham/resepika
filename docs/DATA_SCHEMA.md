@@ -126,10 +126,11 @@ container rootfs and backed up via Incus snapshots). `state.json`:
 - A corrupt or structurally invalid `state.json` fails the run with a clear
   error instead of being silently replaced by an empty state.
 - `seen[shortcode]` — first/last seen timestamps + caption hash.
-- `decisions[shortcode]` — terminal `rejected`, `pr_opened` or `closed`
-  decisions with reason/PR/branch/caption hash. Live runs reconcile
+- `decisions[shortcode]` — terminal `rejected`, `pr_opened`, `closed` or
+  `merged` decisions with reason/PR/branch/caption hash. Live runs reconcile
   `pr_opened` decisions against GitHub PR status and mark unmerged closed PRs
-  as `closed`; both statuses keep posts from reappearing on later runs.
+  as `closed` and merged PRs as `merged` (stopping further status polling);
+  all terminal statuses keep posts from reappearing on later runs.
 - `ai_cache["<shortcode>:<sha256(caption)>"]` — cached normalized AI results.
   Enrichment uses the same cache so unchanged captions do not re-call AI;
   editing a caption changes the hash and allows re-analysis.

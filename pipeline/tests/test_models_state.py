@@ -139,6 +139,7 @@ class StateTests(unittest.TestCase):
                 confidence=0.2,
             )
             state.mark_closed("CLOSED1", caption_digest="hash2", now="2026-01-01T00:00:00Z")
+            state.mark_merged("MERGED1", caption_digest="hash6", now="2026-01-01T00:00:00Z")
             state.mark_pr_opened(
                 "PR1",
                 "hash3",
@@ -173,10 +174,11 @@ class StateTests(unittest.TestCase):
 
             self.assertEqual(stat.S_IMODE(store.path.stat().st_mode), 0o600)
             reloaded = store.load()
-            for shortcode in ("REJ1", "CLOSED1", "PR1", "SEEN1", "ENR1"):
+            for shortcode in ("REJ1", "CLOSED1", "MERGED1", "PR1", "SEEN1", "ENR1"):
                 self.assertTrue(reloaded.is_processed(shortcode), shortcode)
             self.assertEqual(reloaded.decisions["REJ1"]["status"], "rejected")
             self.assertEqual(reloaded.decisions["CLOSED1"]["status"], "closed")
+            self.assertEqual(reloaded.decisions["MERGED1"]["status"], "merged")
             self.assertEqual(reloaded.decisions["PR1"]["status"], "pr_opened")
             self.assertEqual(reloaded.decisions["PR1"]["kind"], "ingest")
             self.assertFalse(reloaded.is_processed("NEW1"))

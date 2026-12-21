@@ -12,7 +12,7 @@ from typing import Any, Iterator
 from .models import DataValidationError, ai_cache_key, caption_hash
 
 
-TERMINAL_STATUSES = {"rejected", "pr_opened", "closed"}
+TERMINAL_STATUSES = {"rejected", "pr_opened", "closed", "merged"}
 
 
 def utc_now_iso() -> str:
@@ -209,6 +209,28 @@ class PipelineState:
         updated.update(
             {
                 "status": "closed",
+                "captionHash": digest,
+                "updatedAt": timestamp,
+            }
+        )
+        self.decisions[shortcode] = updated
+
+    def mark_merged(
+        self,
+        shortcode: str,
+        *,
+        caption_digest: str | None = None,
+        now: str | None = None,
+    ) -> None:
+        """Record that a review PR was merged (no further status polling)."""
+        timestamp = normalize_timestamp(now)
+        existing = self.decisions.get(shortcode, {})
+        digest = caption_digest or existing.get("captionHash") or ""
+        self.mark_seen(shortcode, digest, now=timestamp)
+        updated = dict(existing)
+        updated.update(
+            {
+                "status": "merged",
                 "captionHash": digest,
                 "updatedAt": timestamp,
             }

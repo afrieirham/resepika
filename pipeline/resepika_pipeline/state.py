@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import fcntl
 import json
 import os
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
-from .models import ai_cache_key, caption_hash
+from .models import DataValidationError, ai_cache_key, caption_hash
 
 
 TERMINAL_STATUSES = {"rejected", "pr_opened", "closed"}
@@ -41,28 +43,60 @@ class PipelineState:
     @classmethod
     def from_dict(cls, raw: Any) -> "PipelineState":
         if not isinstance(raw, dict):
-            return cls()
-        seen = raw.get("seen")
-        decisions = raw.get("decisions")
-        ai_cache = raw.get("ai_cache")
+            raise DataValidationError("State file must contain a JSON object")
+
+        version = raw.get("version", 1)
+        if isinstance(version, bool) or not isinstance(version, int):
+            raise DataValidationError("State version must be an integer")
+
+        def mapping(name: str) -> dict[str, dict[str, Any]]:
+            value = raw.get(name, {})
+            if not isinstance(value, dict):
+                raise DataValidationError(f"State section {name!r} must be an object")
+            for key, entry in value.items():
+                if not isinstance(key, str) or not isinstance(entry, dict):
+                    raise DataValidationError(
+                        f"State entry {name}[{key!r}] must be an object"
+                    )
+            return value
+
         return cls(
-            seen=seen if isinstance(seen, dict) else {},
-            decisions=decisions if isinstance(decisions, dict) else {},
-            ai_cache=ai_cache if isinstance(ai_cache, dict) else {},
-            version=int(raw.get("version", 1) or 1),
+            seen=mapping("seen"),
+            decisions=mapping("decisions"),
+            ai_cache=mapping("ai_cache"),
+            version=version,
         )
 
     # ---- seen / decisions -------------------------------------------------
-    def is_processed(self, shortcode: str, caption_digest: str | None = None) -> bool:
+    def is_processed(
+        self,
+        shortcode: str,
+        caption_digest: str | None = None,
+        *,
+        kind: str | None = None,
+    ) -> bool:
         """Return True if a shortcode/decision should be skipped.
 
         With ``caption_digest=None`` any prior decision or seen record skips
         the post (used by ingestion so posts never reappear). When a digest is
         supplied (used by enrichment), only a record for the same caption
         content skips it, allowing a manually edited caption to be re-analysed.
+        When ``kind`` is supplied (e.g. ``"enrich"``), only a terminal decision
+        of that kind counts, so an ingestion decision does not block enriching
+        the same recipe later.
         """
         decision = self.decisions.get(shortcode)
         seen = self.seen.get(shortcode)
+
+        if kind is not None:
+            if not isinstance(decision, dict) or decision.get("kind") != kind:
+                return False
+            if decision.get("status") not in TERMINAL_STATUSES:
+                return False
+            if caption_digest is not None:
+                return decision.get("captionHash") == caption_digest
+            return True
+
         record = decision or seen
         if not record:
             return False
@@ -187,15 +221,55 @@ class StateStore:
     def __init__(self, state_dir: Path, filename: str = "state.json") -> None:
         self.state_dir = Path(state_dir)
         self.path = self.state_dir / filename
+        self.lock_path = self.state_dir / "state.lock"
+
+    @contextmanager
+    def lock(self) -> Iterator[None]:
+        """Hold an exclusive cross-process lock for a live pipeline run."""
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(self.state_dir, 0o700)
+        except OSError:
+            pass
+        fd = os.open(str(self.lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            try:
+                os.chmod(self.lock_path, 0o600)
+            except OSError:
+                pass
+            with os.fdopen(fd, "r+") as lock_file:
+                fd = -1
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+        finally:
+            if fd >= 0:
+                os.close(fd)
 
     def load(self) -> PipelineState:
         if not self.path.exists():
             return PipelineState()
         try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return PipelineState()
-        return PipelineState.from_dict(raw)
+            text = self.path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise DataValidationError(
+                f"Unable to read state file {self.path}: {exc}"
+            ) from exc
+        try:
+            raw = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise DataValidationError(
+                f"State file {self.path} is corrupt ({exc}); refusing to overwrite it. "
+                "Restore the file or move it aside before retrying."
+            ) from exc
+        try:
+            return PipelineState.from_dict(raw)
+        except DataValidationError as exc:
+            raise DataValidationError(
+                f"State file {self.path} has an invalid shape: {exc}; refusing to overwrite it."
+            ) from exc
 
     def save(self, state: PipelineState) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)

@@ -70,16 +70,16 @@ Python package in [`pipeline/`](pipeline/) (`resepika_pipeline`, CLI `resepika-p
 
 Architecture (modular files under `pipeline/resepika_pipeline/`):
 
-| Module                   | Role                                                                                                                                                    |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `config.py`              | Environment-driven settings (`STATE_DIR`, Instagram, AI, R2/S3, GitHub, thumbnail limits)                                                               |
-| `instaloader_source.py`  | Instaloader feed source + offline JSON fixture source                                                                                                   |
-| `ai.py`                  | OpenCode Go/OpenAI-compatible chat-completions client, JSON extraction/repair, controlled-category validation, retry/backoff; offline dry-run heuristic |
-| `storage.py`             | Pillow resize/JPEG optimization + boto3 R2/S3 upload with deterministic key `instagram/<shortcode>.jpg` and `PUBLIC_MEDIA_URL`                          |
-| `models.py`              | `Recipe`/`AiResult` schema, recipe id derivation, load/serialize JSON, category defs                                                                    |
-| `state.py`               | Persistent `STATE_DIR/state.json` for seen/rejected/closed/pr_opened decisions + AI cache keyed by shortcode+caption hash                               |
-| `github_pr.py`           | GitHub API publisher (blob/tree/commit/ref/PR), PR table body builders, branch guard that refuses pushing to `main`                                     |
-| `pipeline.py` + `cli.py` | `ingest`, `enrich-existing`, `dry-run` orchestration and CLI                                                                                            |
+| Module                   | Role                                                                                                                                                                               |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `config.py`              | Environment-driven settings (`STATE_DIR`, Instagram, AI, R2/S3, GitHub, thumbnail limits)                                                                                          |
+| `instaloader_source.py`  | Instaloader feed source + offline JSON fixture source                                                                                                                              |
+| `ai.py`                  | OpenCode Go/OpenAI-compatible chat-completions client, JSON extraction/repair, controlled-category validation, retry/backoff; offline dry-run heuristic                            |
+| `storage.py`             | Pillow resize/JPEG optimization + boto3 R2/S3 upload with deterministic key `instagram/<shortcode>.jpg` and `PUBLIC_MEDIA_URL`                                                     |
+| `models.py`              | `Recipe`/`AiResult` schema, recipe id derivation, load/serialize JSON, category defs                                                                                               |
+| `state.py`               | Persistent `STATE_DIR/state.json` for seen/rejected/closed/pr_opened decisions + AI cache keyed by shortcode+caption hash; exclusive run lock and fail-fast corrupt-state handling |
+| `github_pr.py`           | GitHub API publisher (blob/tree/commit/ref/PR), PR table body builders, branch guard that refuses pushing to `main`                                                                |
+| `pipeline.py` + `cli.py` | `ingest`, `enrich-existing`, `dry-run` orchestration and CLI                                                                                                                       |
 
 ### Commands
 

@@ -112,6 +112,11 @@ Location: `STATE_DIR` (default `.pipeline-state/` locally;
 `/root/resepika/state` on the Incus container `resepika`, stored on the
 container rootfs and backed up via Incus snapshots). `state.json`:
 
+- Live runs hold an exclusive file lock (`state.lock` in `STATE_DIR`) across
+  the run so overlapping timer/manual invocations cannot drop each other's
+  decisions.
+- A corrupt or structurally invalid `state.json` fails the run with a clear
+  error instead of being silently replaced by an empty state.
 - `seen[shortcode]` — first/last seen timestamps + caption hash.
 - `decisions[shortcode]` — terminal `rejected`, `pr_opened` or `closed`
   decisions with reason/PR/branch/caption hash. Live runs reconcile
@@ -127,7 +132,9 @@ The pipeline never pushes to `main`: it creates a content-addressed branch
 Transient GitHub API errors are retried with backoff, an existing open PR for
 the same branch (including collision-suffixed branches) is reused, a moved base
 branch triggers a commit rebuild, and a failed PR creation cleans up its
-just-created branch. Before serialising the proposed file, the pipeline reads
+just-created branch. Files larger than the Contents API limit are fetched via
+the Git blob API, and if a commit-time rebase produces no diff against the base
+branch no review PR is opened. Before serialising the proposed file, the pipeline reads
 `data/recipes.json` from the base branch and merges additions/enrichment against
 that latest snapshot, then re-applies those changes against the exact base
 commit's file content while building the review commit (rebuilding if the base

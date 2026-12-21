@@ -9,6 +9,7 @@ from unittest import mock
 from resepika_pipeline.instaloader_source import (
     FixtureSource,
     InstaloaderSource,
+    _read_limited,
     default_fixture_path,
 )
 
@@ -157,10 +158,40 @@ class InstaloaderSourceTests(unittest.TestCase):
         ])
         first = posts[0]
         self.assertIsNotNone(first.ai_result)
-        self.assertTrue(first.image_bytes and first.image_bytes.startswith(b"\xff\xd8"))
-        self.assertEqual(source.fetch_image(first), first.image_bytes)
+        self.assertIsNone(first.image_bytes)
+        image_bytes = source.fetch_image(first)
+        self.assertTrue(image_bytes and image_bytes.startswith(b"\xff\xd8"))
+        self.assertEqual(source.fetch_image(first), image_bytes)
         self.assertTrue(posts[2].is_video)
         self.assertIsNone(posts[3].ai_result)
+
+    def test_fixture_missing_image_fails_lazily_per_post(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / "posts.json"
+            fixture.write_text(
+                '[{"shortcode": "MISS1", "caption": "x", "image_path": "missing.jpg"}]',
+                encoding="utf-8",
+            )
+            source = FixtureSource(fixture)
+            posts = list(source.iter_posts())
+            self.assertEqual([post.shortcode for post in posts], ["MISS1"])
+            with self.assertRaises(OSError):
+                source.fetch_image(posts[0])
+
+    def test_read_limited_reads_until_eof_and_enforces_cap(self):
+        class ChunkedResponse:
+            def __init__(self, chunks):
+                self.chunks = list(chunks)
+
+            def read(self, size):
+                return self.chunks.pop(0) if self.chunks else b""
+
+        self.assertEqual(
+            _read_limited(ChunkedResponse([b"ab", b"cd", b"ef"]), 6, chunk_size=2),
+            b"abcdef",
+        )
+        with self.assertRaises(ValueError):
+            _read_limited(ChunkedResponse([b"abc", b"def"]), 5, chunk_size=3)
 
     def test_fixture_source_rejects_invalid_shape(self):
         with tempfile.TemporaryDirectory() as tmp:

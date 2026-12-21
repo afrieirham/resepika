@@ -16,6 +16,7 @@ from .ai import (
 from .config import Settings
 from .github_pr import (
     GitHubClient,
+    NoReviewChangesError,
     PullRequestResult,
     ReviewItem,
     ReviewPublisher,
@@ -297,6 +298,49 @@ def run_ingest(
     now: datetime | None = None,
     logger: logging.Logger | None = None,
 ) -> IngestReport:
+    effective_dry_run = dry_run or fixture_path is not None
+    if effective_dry_run:
+        return _run_ingest_inner(
+            settings,
+            dry_run=dry_run,
+            fixture_path=fixture_path,
+            source=source,
+            ai=ai,
+            media=media,
+            publisher=publisher,
+            state_store=state_store,
+            now=now,
+            logger=logger,
+        )
+    store = state_store or StateStore(settings.state_dir)
+    with store.lock():
+        return _run_ingest_inner(
+            settings,
+            dry_run=False,
+            fixture_path=None,
+            source=source,
+            ai=ai,
+            media=media,
+            publisher=publisher,
+            state_store=store,
+            now=now,
+            logger=logger,
+        )
+
+
+def _run_ingest_inner(
+    settings: Settings,
+    *,
+    dry_run: bool = False,
+    fixture_path: Path | None = None,
+    source: PostSource | None = None,
+    ai: Any | None = None,
+    media: Any | None = None,
+    publisher: ReviewPublisher | None = None,
+    state_store: StateStore | None = None,
+    now: datetime | None = None,
+    logger: logging.Logger | None = None,
+) -> IngestReport:
     logger = logger or logging.getLogger("resepika_pipeline")
     _, now_iso = _iso_now(now)
 
@@ -519,34 +563,81 @@ def run_ingest(
                 ]
                 return {_data_path: serialize_recipes(additions + base_recipes)}
 
-            result = publisher.open_review_pr(
-                base_branch=settings.github_base_branch,
-                branch_name=branch,
-                commit_message=pr_title,
-                pr_title=pr_title,
-                pr_body=pr_body,
-                files={data_path: new_content},
-                rebase_files=rebase_ingest,
-            )
-            report.pull_request = result
-            report.branch = result.branch
-            for recipe in report.candidates:
-                state.mark_pr_opened(
-                    recipe.id,
-                    candidate_digests[recipe.id],
-                    pr_url=result.html_url,
-                    branch=result.branch,
-                    kind="ingest",
-                    now=now_iso,
-                    pr_number=result.number,
+            try:
+                result = publisher.open_review_pr(
+                    base_branch=settings.github_base_branch,
+                    branch_name=branch,
+                    commit_message=pr_title,
+                    pr_title=pr_title,
+                    pr_body=pr_body,
+                    files={data_path: new_content},
+                    rebase_files=rebase_ingest,
                 )
-            state_store.save(state)
-            logger.info("Opened review PR #%s: %s", result.number, result.html_url)
+            except NoReviewChangesError as exc:
+                logger.info("Review PR not needed for ingest: %s", exc)
+                report.candidates.clear()
+                report.candidate_items.clear()
+                report.pr_title = None
+                report.pr_body = None
+                report.branch = None
+            else:
+                report.pull_request = result
+                report.branch = result.branch
+                for recipe in report.candidates:
+                    state.mark_pr_opened(
+                        recipe.id,
+                        candidate_digests[recipe.id],
+                        pr_url=result.html_url,
+                        branch=result.branch,
+                        kind="ingest",
+                        now=now_iso,
+                        pr_number=result.number,
+                    )
+                state_store.save(state)
+                logger.info(
+                    "Opened review PR #%s: %s", result.number, result.html_url
+                )
 
     return report
 
 
 def run_enrich_existing(
+    settings: Settings,
+    *,
+    dry_run: bool = False,
+    limit: int | None = None,
+    ai: Any | None = None,
+    publisher: ReviewPublisher | None = None,
+    state_store: StateStore | None = None,
+    now: datetime | None = None,
+    logger: logging.Logger | None = None,
+) -> EnrichReport:
+    if dry_run:
+        return _run_enrich_existing_inner(
+            settings,
+            dry_run=True,
+            limit=limit,
+            ai=ai,
+            publisher=publisher,
+            state_store=state_store,
+            now=now,
+            logger=logger,
+        )
+    store = state_store or StateStore(settings.state_dir)
+    with store.lock():
+        return _run_enrich_existing_inner(
+            settings,
+            dry_run=False,
+            limit=limit,
+            ai=ai,
+            publisher=publisher,
+            state_store=store,
+            now=now,
+            logger=logger,
+        )
+
+
+def _run_enrich_existing_inner(
     settings: Settings,
     *,
     dry_run: bool = False,
@@ -606,7 +697,7 @@ def run_enrich_existing(
             report.skipped.append(("empty_caption", recipe.id))
             continue
         digest = compute_caption_hash(caption)
-        if state.is_processed(recipe.id, digest):
+        if state.is_processed(recipe.id, digest, kind="enrich"):
             report.skipped.append(("state", recipe.id))
             continue
 
@@ -779,28 +870,39 @@ def run_enrich_existing(
                     )
                 return {_data_path: serialize_recipes(merged_recipes)}
 
-            result = publisher.open_review_pr(
-                base_branch=settings.github_base_branch,
-                branch_name=branch,
-                commit_message=pr_title,
-                pr_title=pr_title,
-                pr_body=pr_body,
-                files={data_path: new_content},
-                rebase_files=rebase_enrich,
-            )
-            report.pull_request = result
-            report.branch = result.branch
-            for recipe_id in changed_order:
-                state.mark_pr_opened(
-                    recipe_id,
-                    changed_digests[recipe_id],
-                    pr_url=result.html_url,
-                    branch=result.branch,
-                    kind="enrich",
-                    now=now_iso,
-                    pr_number=result.number,
+            try:
+                result = publisher.open_review_pr(
+                    base_branch=settings.github_base_branch,
+                    branch_name=branch,
+                    commit_message=pr_title,
+                    pr_title=pr_title,
+                    pr_body=pr_body,
+                    files={data_path: new_content},
+                    rebase_files=rebase_enrich,
                 )
-            state_store.save(state)
-            logger.info("Opened enrichment PR #%s: %s", result.number, result.html_url)
+            except NoReviewChangesError as exc:
+                logger.info("Review PR not needed for enrichment: %s", exc)
+                report.updated_recipes.clear()
+                report.items.clear()
+                report.pr_title = None
+                report.pr_body = None
+                report.branch = None
+            else:
+                report.pull_request = result
+                report.branch = result.branch
+                for recipe_id in changed_order:
+                    state.mark_pr_opened(
+                        recipe_id,
+                        changed_digests[recipe_id],
+                        pr_url=result.html_url,
+                        branch=result.branch,
+                        kind="enrich",
+                        now=now_iso,
+                        pr_number=result.number,
+                    )
+                state_store.save(state)
+                logger.info(
+                    "Opened enrichment PR #%s: %s", result.number, result.html_url
+                )
 
     return report

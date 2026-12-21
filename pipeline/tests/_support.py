@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from resepika_pipeline.config import Settings
-from resepika_pipeline.github_pr import PullRequestResult, ReviewItem
+from resepika_pipeline.github_pr import NoReviewChangesError, PullRequestResult, ReviewItem
 from resepika_pipeline.instaloader_source import RawPost
 from resepika_pipeline.models import AiResult, Recipe, serialize_recipes
 from resepika_pipeline.storage import StoredMedia
@@ -148,10 +148,12 @@ class FakePublisher:
         remote_content: str | None = None,
         pr_statuses: dict[int, str] | None = None,
         rebase_content: str | None = None,
+        no_changes: bool = False,
     ) -> None:
         self.calls: list[dict[str, Any]] = []
         self.remote_content = remote_content
         self.rebase_content = rebase_content
+        self.no_changes = no_changes
         self.pr_statuses = pr_statuses or {}
         self.fetch_calls: list[tuple[str, str | None]] = []
         self.pr_status_calls: list[int] = []
@@ -175,6 +177,8 @@ class FakePublisher:
             )
             files = rebase_files(lambda path: content)
             kwargs["files"] = files
+        if self.no_changes:
+            raise NoReviewChangesError("Proposed files produce no diff against base")
         self.calls.append(kwargs)
         return PullRequestResult(
             number=7,

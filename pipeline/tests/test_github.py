@@ -6,6 +6,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from resepika_pipeline.github_pr import (
     GitHubAPIError,
     GitHubClient,
+    NoReviewChangesError,
     ReviewPublisher,
     build_enrich_pr_body,
     build_ingest_pr_body,
@@ -24,10 +25,12 @@ class FakeGitHubAPI:
         open_pr_by_head=None,
         pr_states=None,
         file_contents=None,
+        blob_contents=None,
         base_ref_shas=None,
         existing_refs=None,
         fail_pull_create=False,
         lose_pull_response=False,
+        unchanged_tree=False,
     ):
         self.calls = []
         self.blob_count = 0
@@ -35,10 +38,12 @@ class FakeGitHubAPI:
         self.open_pr_by_head = dict(open_pr_by_head or {})
         self.pr_states = dict(pr_states or {})
         self.file_contents = dict(file_contents or {})
+        self.blob_contents = dict(blob_contents or {})
         self.base_ref_shas = list(base_ref_shas or ["base-commit-sha"])
         self.refs = dict(existing_refs or {})
         self.fail_pull_create = fail_pull_create
         self.lose_pull_response = lose_pull_response
+        self.unchanged_tree = unchanged_tree
 
     def _next_base_sha(self):
         if len(self.base_ref_shas) > 1:
@@ -60,8 +65,17 @@ class FakeGitHubAPI:
         if method == "GET" and "/contents/" in path:
             file_path = unquote(path.split("/contents/", 1)[1].split("?", 1)[0])
             if file_path in self.file_contents:
+                entry = self.file_contents[file_path]
+                if isinstance(entry, dict):
+                    return entry
+                encoded = base64.b64encode(entry.encode("utf-8")).decode("ascii")
+                return {"content": encoded, "encoding": "base64"}
+            raise GitHubAPIError(404, "Not Found", path)
+        if method == "GET" and "/git/blobs/" in path:
+            blob_sha = unquote(path.rsplit("/", 1)[1])
+            if blob_sha in self.blob_contents:
                 encoded = base64.b64encode(
-                    self.file_contents[file_path].encode("utf-8")
+                    self.blob_contents[blob_sha].encode("utf-8")
                 ).decode("ascii")
                 return {"content": encoded, "encoding": "base64"}
             raise GitHubAPIError(404, "Not Found", path)
@@ -80,7 +94,9 @@ class FakeGitHubAPI:
             self.blob_count += 1
             return {"sha": f"blob-sha-{self.blob_count}"}
         if method == "POST" and path.endswith("/git/trees"):
-            return {"sha": "new-tree-sha"}
+            return {
+                "sha": payload["base_tree"] if self.unchanged_tree else "new-tree-sha"
+            }
         if method == "POST" and path.endswith("/git/commits"):
             return {"sha": "new-commit-sha"}
         if method == "POST" and path.endswith("/git/refs"):
@@ -393,6 +409,57 @@ class GitHubPublisherTests(unittest.TestCase):
         )
         self.assertIsNone(
             publisher.fetch_file_content("data/missing.json", ref="main")
+        )
+
+    def test_fetch_file_content_falls_back_to_git_blob_for_large_file(self):
+        api = FakeGitHubAPI(
+            file_contents={
+                "data/recipes.json": {
+                    "encoding": "none",
+                    "content": "",
+                    "sha": "big-blob-sha",
+                }
+            },
+            blob_contents={"big-blob-sha": "large recipe data\n"},
+        )
+        publisher = ReviewPublisher(api, "owner/repo")
+        self.assertEqual(
+            publisher.fetch_file_content("data/recipes.json", ref="main"),
+            "large recipe data\n",
+        )
+        paths = [path for _, path, _ in api.calls]
+        self.assertIn("/repos/owner/repo/git/blobs/big-blob-sha", paths)
+
+    def test_no_review_changes_error_when_rebased_tree_matches_base(self):
+        api = FakeGitHubAPI(unchanged_tree=True)
+        publisher = ReviewPublisher(api, "owner/repo")
+        with self.assertRaises(NoReviewChangesError):
+            publisher.open_review_pr(
+                base_branch="main",
+                branch_name="pipeline/ingest-20260101-000000-abcdef1",
+                commit_message="m",
+                pr_title="t",
+                pr_body="b",
+                files={"data/recipes.json": "unchanged\n"},
+            )
+        methods_and_paths = [(method, path) for method, path, _ in api.calls]
+        self.assertFalse(
+            any(
+                method == "POST" and path.endswith("/git/commits")
+                for method, path in methods_and_paths
+            )
+        )
+        self.assertFalse(
+            any(
+                method == "POST" and path.endswith("/git/refs")
+                for method, path in methods_and_paths
+            )
+        )
+        self.assertFalse(
+            any(
+                method == "POST" and path.endswith("/pulls")
+                for method, path in methods_and_paths
+            )
         )
 
     def test_rebase_files_callback_reads_exact_base_commit_content(self):

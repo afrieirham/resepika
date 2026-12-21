@@ -90,7 +90,7 @@ def normalize_ingredients(raw: Any) -> list[str]:
     else:
         raise AIResponseError("ingredients must be an array of strings")
 
-    bullet_prefix = re.compile(r"^(?:[-*•]+|\d+[.)])\s*")
+    bullet_prefix = re.compile(r"^(?:[-*•]+\s*|\d+[.)](?=\s|$)\s*)")
     normalized: list[str] = []
     seen: set[str] = set()
     for item in items:

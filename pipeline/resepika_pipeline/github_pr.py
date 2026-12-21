@@ -23,6 +23,10 @@ class GitHubAPIError(RuntimeError):
         self.path = path
 
 
+class NoReviewChangesError(RuntimeError):
+    """Raised when rebasing proposed changes produces no diff against base."""
+
+
 @dataclass
 class ReviewItem:
     shortcode: str
@@ -352,12 +356,30 @@ class ReviewPublisher:
             raise
         content = response.get("content")
         encoding = response.get("encoding")
-        if not isinstance(content, str) or encoding != "base64":
-            raise GitHubAPIError(0, "Unsupported contents response", suffix)
-        try:
-            return base64.b64decode(content).decode("utf-8")
-        except (ValueError, UnicodeDecodeError) as exc:
-            raise GitHubAPIError(0, "Invalid base64 file content", suffix) from exc
+        if isinstance(content, str) and encoding == "base64":
+            try:
+                return base64.b64decode(content).decode("utf-8")
+            except (ValueError, UnicodeDecodeError) as exc:
+                raise GitHubAPIError(0, "Invalid base64 file content", suffix) from exc
+
+        # Files larger than 1 MB omit content in the Contents API; fall back to
+        # the git blob endpoint using the returned blob SHA.
+        blob_sha = response.get("sha")
+        if isinstance(blob_sha, str) and blob_sha:
+            blob_suffix = f"/git/blobs/{urllib.parse.quote(blob_sha, safe='')}"
+            blob = self._request("GET", blob_suffix)
+            blob_content = blob.get("content")
+            blob_encoding = blob.get("encoding")
+            if isinstance(blob_content, str) and blob_encoding == "base64":
+                try:
+                    return base64.b64decode(blob_content).decode("utf-8")
+                except (ValueError, UnicodeDecodeError) as exc:
+                    raise GitHubAPIError(
+                        0, "Invalid base64 blob content", blob_suffix
+                    ) from exc
+            raise GitHubAPIError(0, "Unsupported blob contents response", blob_suffix)
+
+        raise GitHubAPIError(0, "Unsupported contents response", suffix)
 
     @staticmethod
     def _result_from_pr(
@@ -419,6 +441,10 @@ class ReviewPublisher:
         tree_sha = tree.get("sha")
         if not tree_sha:
             raise GitHubAPIError(0, "Missing new tree sha", "/git/trees")
+        if tree_sha == base_tree_sha:
+            raise NoReviewChangesError(
+                "Rebased file changes produce no diff against the base branch"
+            )
 
         new_commit = self._request(
             "POST",

@@ -94,6 +94,18 @@ class ValidationTests(unittest.TestCase):
         with self.assertRaises(AIResponseError):
             normalize_ingredients(123)
 
+    def test_decimal_quantities_are_not_stripped_as_list_numbers(self):
+        self.assertEqual(
+            normalize_ingredients(
+                ["1.5 cawan tepung", "2.5 kg ayam", "3.5 sudu gula"]
+            ),
+            ["1.5 cawan tepung", "2.5 kg ayam", "3.5 sudu gula"],
+        )
+        self.assertEqual(
+            normalize_ingredients(["1. 5 cawan tepung", "2) bawang", "3. telur"]),
+            ["5 cawan tepung", "bawang", "telur"],
+        )
+
     def test_validate_result_normalizes_and_clamps(self):
         payload = {
             "is_recipe": "true",

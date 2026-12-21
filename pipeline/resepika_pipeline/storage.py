@@ -178,14 +178,11 @@ class DryRunMediaStore:
     def upload(self, shortcode: str, image_bytes: bytes | None) -> StoredMedia:
         key = build_image_key(shortcode)
         url = build_public_url(self.public_media_url, key)
-        optimized = b""
-        if image_bytes:
-            try:
-                optimized = optimize_image(
-                    image_bytes, max_size=self.max_size, quality=self.quality
-                )
-            except ImageProcessingError:
-                optimized = b""
+        optimized = (
+            optimize_image(image_bytes, max_size=self.max_size, quality=self.quality)
+            if image_bytes
+            else b""
+        )
         return StoredMedia(
             key=key,
             url=url,

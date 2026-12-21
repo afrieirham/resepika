@@ -1,4 +1,6 @@
+import fcntl
 import json
+import os
 import stat
 import tempfile
 import unittest
@@ -133,6 +135,13 @@ class StateTests(unittest.TestCase):
                 now="2026-01-01T00:00:00Z",
             )
             state.mark_seen("SEEN1", "hash4", now="2026-01-01T00:00:00Z")
+            state.mark_rejected(
+                "ENR1",
+                "hash5",
+                "no enrichment fields",
+                now="2026-01-01T00:00:00Z",
+                kind="enrich",
+            )
             state.put_ai(
                 "AI1",
                 "Resepi pertama",
@@ -143,13 +152,20 @@ class StateTests(unittest.TestCase):
 
             self.assertEqual(stat.S_IMODE(store.path.stat().st_mode), 0o600)
             reloaded = store.load()
-            for shortcode in ("REJ1", "CLOSED1", "PR1", "SEEN1"):
+            for shortcode in ("REJ1", "CLOSED1", "PR1", "SEEN1", "ENR1"):
                 self.assertTrue(reloaded.is_processed(shortcode), shortcode)
             self.assertEqual(reloaded.decisions["REJ1"]["status"], "rejected")
             self.assertEqual(reloaded.decisions["CLOSED1"]["status"], "closed")
             self.assertEqual(reloaded.decisions["PR1"]["status"], "pr_opened")
             self.assertEqual(reloaded.decisions["PR1"]["kind"], "ingest")
             self.assertFalse(reloaded.is_processed("NEW1"))
+
+            # Kind-aware checks let enrichment proceed for an ingest decision.
+            self.assertTrue(reloaded.is_processed("PR1", "hash3", kind="ingest"))
+            self.assertFalse(reloaded.is_processed("PR1", "hash3", kind="enrich"))
+            self.assertTrue(reloaded.is_processed("ENR1", "hash5", kind="enrich"))
+            self.assertFalse(reloaded.is_processed("ENR1", "hash5", kind="ingest"))
+            self.assertFalse(reloaded.is_processed("ENR1", "other", kind="enrich"))
 
             self.assertTrue(reloaded.is_processed("REJ1", "hash1"))
             self.assertFalse(reloaded.is_processed("REJ1", "different"))
@@ -163,11 +179,39 @@ class StateTests(unittest.TestCase):
         self.assertEqual(caption_hash("  abc  "), caption_hash("abc"))
         self.assertNotEqual(caption_hash("abc"), caption_hash("abcd"))
 
-    def test_corrupt_state_file_falls_back_to_empty(self):
+    def test_corrupt_or_invalid_state_fails_fast_and_preserves_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = StateStore(Path(tmp))
-            store.path.write_text("{not json", encoding="utf-8")
-            self.assertEqual(store.load().to_dict(), PipelineState().to_dict())
+            for content in (
+                "{not json",
+                "[]",
+                '{"version": "x"}',
+                '{"seen": []}',
+                '{"decisions": {"A": "bad"}}',
+                '{"ai_cache": []}',
+            ):
+                store.path.write_text(content, encoding="utf-8")
+                with self.assertRaises(DataValidationError):
+                    store.load()
+                self.assertEqual(store.path.read_text(encoding="utf-8"), content)
+
+    def test_lock_is_exclusive_and_released(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StateStore(Path(tmp) / "state")
+            with store.lock():
+                self.assertTrue(store.lock_path.exists())
+                fd = os.open(str(store.lock_path), os.O_RDWR)
+                try:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                finally:
+                    os.close(fd)
+            fd = os.open(str(store.lock_path), os.O_RDWR)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
 
 
 if __name__ == "__main__":

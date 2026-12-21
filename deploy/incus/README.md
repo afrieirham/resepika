@@ -130,7 +130,7 @@ incus exec resepika -- env \
   IG_SESSION_FILE=/root/resepika/state/instagram-session \
   /root/resepika/repo/pipeline/.venv/bin/python -c '
 import os, instaloader
-loader = instaloader.Instaloader(quiet=True)
+loader = instaloader.Instaloader()
 loader.interactive_login(os.environ["IG_PROFILE"])
 loader.save_session_to_file(os.environ["IG_SESSION_FILE"])
 ' &&

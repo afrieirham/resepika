@@ -22,6 +22,7 @@ class RawPost:
     image_url: str | None = None
     image_bytes: bytes | None = None
     ai_result: dict[str, Any] | None = None
+    image_path: str | None = None
 
 
 class PostSource(Protocol):
@@ -41,6 +42,21 @@ def _format_date_utc(value: Any) -> str | None:
             value = value.replace(tzinfo=timezone.utc)
         return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
     return str(value)
+
+
+def _read_limited(response: Any, max_bytes: int, chunk_size: int = 64 * 1024) -> bytes:
+    """Read a response until EOF, enforcing a hard maximum byte count."""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = response.read(chunk_size)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise ValueError(f"Response exceeds limit of {max_bytes} bytes")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 class FixtureSource:
@@ -63,12 +79,15 @@ class FixtureSource:
                 raise ValueError("Each fixture post must be a JSON object")
             shortcode = require_shortcode(str(item.get("shortcode", "")))
             image_bytes = None
+            image_path_value = None
             image_path = item.get("image_path")
             if isinstance(image_path, str) and image_path:
                 path = Path(image_path)
                 if not path.is_absolute():
                     path = self.fixture_path.parent / path
-                image_bytes = path.read_bytes()
+                # Read lazily in fetch_image() so a missing fixture image
+                # becomes a per-post error instead of aborting the whole run.
+                image_path_value = str(path)
             elif isinstance(item.get("image_base64"), str):
                 image_bytes = base64.b64decode(item["image_base64"])
 
@@ -81,10 +100,15 @@ class FixtureSource:
                 image_url=item.get("image_url"),
                 image_bytes=image_bytes,
                 ai_result=ai_result if isinstance(ai_result, dict) else None,
+                image_path=image_path_value,
             )
 
     def fetch_image(self, post: RawPost) -> bytes | None:
-        return post.image_bytes
+        if post.image_bytes is not None:
+            return post.image_bytes
+        if post.image_path:
+            return Path(post.image_path).read_bytes()
+        return None
 
 
 class InstaloaderSource:
@@ -189,8 +213,13 @@ class InstaloaderSource:
         )
         try:
             with urllib.request.urlopen(request, timeout=30) as response:
-                data = response.read(25 * 1024 * 1024)
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                data = _read_limited(response, 25 * 1024 * 1024)
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            OSError,
+            ValueError,
+        ) as exc:
             self.logger.warning("Unable to download thumbnail for %s: %s", post.shortcode, exc)
             return None
         return data or None

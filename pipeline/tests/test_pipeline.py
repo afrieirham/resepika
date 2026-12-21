@@ -173,6 +173,45 @@ class IngestPipelineTests(unittest.TestCase):
             self.assertEqual(reloaded.decisions["PR1"]["status"], "closed")
             self.assertTrue(reloaded.is_processed("PR1"))
 
+    def test_no_op_rebase_clears_report_without_opening_pr_or_marking_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, _ = make_repo_settings(Path(tmp), [make_recipe("OLD1")])
+            state_store = StateStore(settings.state_dir)
+            publisher = FakePublisher(no_changes=True)
+            source = FakeSource(
+                [RawPost("NEW1", "Resepi baru", image_bytes=b"img")]
+            )
+            ai = FakeAI(
+                {
+                    "NEW1": AiResult(
+                        True, 0.9, "ok", "Resepi Baru", ["main"], ["ayam"]
+                    )
+                }
+            )
+            report = run_ingest(
+                settings,
+                source=source,
+                ai=ai,
+                media=FakeMedia(),
+                publisher=publisher,
+                state_store=state_store,
+                now=NOW,
+                logger=null_logger(),
+            )
+            self.assertEqual(report.errors, [])
+            self.assertEqual(report.candidates, [])
+            self.assertEqual(report.candidate_items, [])
+            self.assertIsNone(report.pr_title)
+            self.assertIsNone(report.pr_body)
+            self.assertIsNone(report.branch)
+            self.assertIsNone(report.pull_request)
+            self.assertEqual(publisher.calls, [])
+            state = state_store.load()
+            self.assertFalse(state.is_processed("NEW1"))
+            self.assertIsNotNone(
+                state.get_ai("NEW1", "Resepi baru")
+            )
+
     def test_ingest_uses_remote_base_data_to_preserve_newer_recipes(self):
         with tempfile.TemporaryDirectory() as tmp:
             local_recipes = [make_recipe("OLD1", title="Old Local")]
@@ -578,6 +617,54 @@ class EnrichPipelineTests(unittest.TestCase):
             self.assertFalse(state.is_processed("R3"))
             # Existing title preserved even when AI returns another title.
             self.assertEqual(report.updated_recipes[0].title, "Recipe R2")
+
+    def test_enrich_runs_for_recipe_with_ingest_pr_opened_decision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            recipes = [
+                make_recipe(
+                    "I1",
+                    title="Ingested Recipe",
+                    caption="Ayam masak",
+                    categories=[],
+                    ingredients=[],
+                )
+            ]
+            settings, _ = make_repo_settings(Path(tmp), recipes)
+            state_store = StateStore(settings.state_dir)
+            state = PipelineState()
+            state.mark_pr_opened(
+                "I1",
+                caption_hash("Ayam masak"),
+                pr_url="https://github.test/owner/repo/pull/8",
+                branch="pipeline/ingest-abc1234",
+                kind="ingest",
+                now="2026-01-01T00:00:00Z",
+                pr_number=8,
+            )
+            state_store.save(state)
+            ai = FakeAI(
+                {
+                    "I1": AiResult(
+                        True, 0.9, "ok", "Ingested Recipe", ["main"], ["ayam"]
+                    )
+                }
+            )
+            publisher = FakePublisher()
+            report = run_enrich_existing(
+                settings,
+                dry_run=False,
+                limit=10,
+                ai=ai,
+                publisher=publisher,
+                state_store=state_store,
+                now=NOW,
+                logger=null_logger(),
+            )
+            self.assertEqual([call["shortcode"] for call in ai.calls], ["I1"])
+            self.assertEqual([recipe.id for recipe in report.updated_recipes], ["I1"])
+            self.assertEqual(report.updated_recipes[0].categories, ["main"])
+            self.assertEqual(report.updated_recipes[0].ingredients, ["ayam"])
+            self.assertEqual(len(publisher.calls), 1)
 
     def test_enrich_uses_remote_base_data_and_preserves_manual_overrides(self):
         with tempfile.TemporaryDirectory() as tmp:

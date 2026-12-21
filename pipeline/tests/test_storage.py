@@ -135,6 +135,8 @@ class ImageStorageTests(unittest.TestCase):
             self.assertLessEqual(max(result.size), 300)
 
         self.assertEqual(store.upload("ABC", None).content, b"")
+        with self.assertRaises(ImageProcessingError):
+            store.upload("ABC", b"not an image")
 
 
 if __name__ == "__main__":

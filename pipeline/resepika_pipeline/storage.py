@@ -12,6 +12,10 @@ class ImageProcessingError(ValueError):
     """Raised when image bytes cannot be optimized into a JPEG thumbnail."""
 
 
+class ImageDependencyError(ImageProcessingError):
+    """Raised when Pillow is unavailable to process an image."""
+
+
 @dataclass
 class StoredMedia:
     key: str
@@ -47,7 +51,7 @@ def optimize_image(
     try:
         from PIL import Image, ImageOps, UnidentifiedImageError
     except ImportError as exc:  # pragma: no cover - exercised in deployment
-        raise ImageProcessingError(
+        raise ImageDependencyError(
             "Pillow is required for image processing; install pipeline/requirements.txt"
         ) from exc
 
@@ -178,11 +182,15 @@ class DryRunMediaStore:
     def upload(self, shortcode: str, image_bytes: bytes | None) -> StoredMedia:
         key = build_image_key(shortcode)
         url = build_public_url(self.public_media_url, key)
-        optimized = (
-            optimize_image(image_bytes, max_size=self.max_size, quality=self.quality)
-            if image_bytes
-            else b""
-        )
+        optimized = b""
+        if image_bytes is not None:
+            try:
+                optimized = optimize_image(
+                    image_bytes, max_size=self.max_size, quality=self.quality
+                )
+            except ImageDependencyError:
+                # Dry-run preview can still show the planned upload without Pillow.
+                optimized = b""
         return StoredMedia(
             key=key,
             url=url,

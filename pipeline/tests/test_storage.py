@@ -5,12 +5,14 @@ from resepika_pipeline.config import ConfigError
 from resepika_pipeline.models import DataValidationError
 from resepika_pipeline.storage import (
     DryRunMediaStore,
+    ImageDependencyError,
     ImageProcessingError,
     MediaUploader,
     build_image_key,
     build_public_url,
     optimize_image,
 )
+from unittest import mock
 
 try:
     from PIL import Image
@@ -136,7 +138,16 @@ class ImageStorageTests(unittest.TestCase):
 
         self.assertEqual(store.upload("ABC", None).content, b"")
         with self.assertRaises(ImageProcessingError):
+            store.upload("ABC", b"")
+        with self.assertRaises(ImageProcessingError):
             store.upload("ABC", b"not an image")
+        with mock.patch(
+            "resepika_pipeline.storage.optimize_image",
+            side_effect=ImageDependencyError("Pillow missing"),
+        ):
+            planned = store.upload("ABC", b"image-bytes")
+        self.assertFalse(planned.uploaded)
+        self.assertEqual(planned.content, b"")
 
 
 if __name__ == "__main__":

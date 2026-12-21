@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import http.client
 import json
 import math
 import re
@@ -123,10 +124,7 @@ def _repair_json_text(text: str) -> str:
     return repaired
 
 
-def _balanced_object(text: str) -> str | None:
-    start = text.find("{")
-    if start == -1:
-        return None
+def _balanced_object_at(text: str, start: int) -> str | None:
     depth = 0
     quote: str | None = None
     escaped = False
@@ -151,6 +149,22 @@ def _balanced_object(text: str) -> str | None:
     return None
 
 
+def _balanced_objects(text: str) -> list[str]:
+    objects: list[str] = []
+    search_from = 0
+    while True:
+        start = text.find("{", search_from)
+        if start == -1:
+            break
+        candidate = _balanced_object_at(text, start)
+        if candidate is None:
+            search_from = start + 1
+        else:
+            objects.append(candidate)
+            search_from = start + len(candidate)
+    return objects
+
+
 def extract_json_object(text: str) -> dict[str, Any]:
     """Extract and parse a JSON object from an AI message robustly."""
     if not isinstance(text, str) or not text.strip():
@@ -161,12 +175,12 @@ def extract_json_object(text: str) -> dict[str, Any]:
 
     fence = re.search(r"```(?:json)?\s*(.*?)```", stripped, re.DOTALL | re.IGNORECASE)
     if fence:
-        candidates.append(fence.group(1).strip())
+        fenced = fence.group(1).strip()
+        candidates.append(fenced)
+        candidates.extend(_balanced_objects(fenced))
 
     candidates.append(stripped)
-    balanced = _balanced_object(stripped)
-    if balanced:
-        candidates.append(balanced)
+    candidates.extend(_balanced_objects(stripped))
     first = stripped.find("{")
     last = stripped.rfind("}")
     if first != -1 and last > first:
@@ -331,10 +345,16 @@ def http_transport(
             error_body = read_limited(exc, 256 * 1024).decode(
                 "utf-8", errors="replace"
             )
-        except ValueError:
+        except (ValueError, http.client.HTTPException, OSError):
             error_body = ""
         raise AITransportError(exc.code, error_body[:500]) from exc
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+    except (
+        urllib.error.URLError,
+        http.client.HTTPException,
+        TimeoutError,
+        OSError,
+        ValueError,
+    ) as exc:
         raise AITransportError(None, str(exc)) from exc
 
     try:

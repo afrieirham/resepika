@@ -104,7 +104,11 @@ def _apply_overrides(
     limit = getattr(args, "limit", None)
     if limit is not None:
         updates["enrich_limit"] = limit
-    return replace(settings, **updates) if updates else settings
+    if not updates:
+        return settings
+    updated = replace(settings, **updates)
+    updated.validate_ranges()
+    return updated
 
 
 def _print_ingest_report(

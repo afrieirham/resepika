@@ -59,6 +59,18 @@ class CliTests(unittest.TestCase):
             self.assertIn("SAMPLE001", output)
             self.assertFalse(StateStore(settings.state_dir).path.exists())
 
+    def test_invalid_cli_overrides_fail_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, env = make_repo_settings(Path(tmp), [make_recipe("OLD1")])
+            for argv in (
+                ["enrich-existing", "--limit=-1", "--dry-run"],
+                ["ingest", "--max-posts", "0", "--dry-run"],
+            ):
+                with self.subTest(argv=argv):
+                    code = run_cli(argv, env=env, out=lambda *_: None)
+                    self.assertEqual(code, 2)
+            self.assertFalse(StateStore(settings.state_dir).path.exists())
+
     def test_live_ingest_without_credentials_fails_before_network(self):
         with tempfile.TemporaryDirectory() as tmp:
             settings, env = make_repo_settings(Path(tmp), [make_recipe("OLD1")])

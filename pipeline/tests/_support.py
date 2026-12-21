@@ -168,6 +168,7 @@ class FakePublisher:
 
     def open_review_pr(self, **kwargs: Any) -> PullRequestResult:
         rebase_files = kwargs.pop("rebase_files", None)
+        render_review = kwargs.pop("render_review", None)
         files = kwargs.get("files")
         if rebase_files is not None:
             content = (
@@ -177,6 +178,11 @@ class FakePublisher:
             )
             files = rebase_files(lambda path: content)
             kwargs["files"] = files
+        if render_review is not None:
+            commit_message, pr_title, pr_body = render_review(files)
+            kwargs["commit_message"] = commit_message
+            kwargs["pr_title"] = pr_title
+            kwargs["pr_body"] = pr_body
         if self.no_changes:
             raise NoReviewChangesError("Proposed files produce no diff against base")
         self.calls.append(kwargs)

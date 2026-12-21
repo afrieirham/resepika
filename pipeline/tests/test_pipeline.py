@@ -407,6 +407,15 @@ class IngestPipelineTests(unittest.TestCase):
             self.assertEqual(
                 [entry["id"] for entry in content], ["NEW2", "NEW1", "OLD1"]
             )
+            call = publisher.calls[0]
+            self.assertEqual(
+                call["pr_title"], "feat(pipeline): add 1 candidate recipe(s)"
+            )
+            self.assertIn("NEW2", call["pr_body"])
+            self.assertNotIn("NEW1", call["pr_body"])
+            self.assertEqual(
+                report.pr_title, "feat(pipeline): add 1 candidate recipe(s)"
+            )
             state = state_store.load()
             self.assertIn("NEW2", state.decisions)
             self.assertNotIn("NEW1", state.decisions)

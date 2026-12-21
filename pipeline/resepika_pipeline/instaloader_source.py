@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import logging
 import urllib.error
@@ -202,6 +203,7 @@ class InstaloaderSource:
                 data = read_limited(response, 25 * 1024 * 1024)
         except (
             urllib.error.URLError,
+            http.client.HTTPException,
             TimeoutError,
             OSError,
             ValueError,

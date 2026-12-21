@@ -44,6 +44,13 @@ class JsonParsingTests(unittest.TestCase):
             extract_json_object(text), {"is_recipe": False, "confidence": 0.1}
         )
 
+    def test_parses_object_after_earlier_non_json_brace_group(self):
+        text = 'Note {x}: {"is_recipe": true, "confidence": 0.9}'
+        self.assertEqual(
+            extract_json_object(text),
+            {"is_recipe": True, "confidence": 0.9},
+        )
+
     def test_repairs_trailing_commas_and_smart_quotes(self):
         text = '{“is_recipe”: true, “title”: “Kek”,}'
         self.assertEqual(

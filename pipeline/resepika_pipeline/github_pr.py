@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import html
+import http.client
 import json
 import time
 import urllib.error
@@ -55,6 +56,12 @@ def _md_cell(value: Any) -> str:
     if not text:
         return "-"
     text = text.replace("\\", "\\\\").replace("|", "\\|")
+    text = (
+        text.replace("[", "\\[")
+        .replace("]", "\\]")
+        .replace("(", "\\(")
+        .replace(")", "\\)")
+    )
     text = html.escape(text, quote=False)
     text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "<br>")
     return text
@@ -65,9 +72,13 @@ def _html_attr(value: str) -> str:
 
 
 def _shortcode_cell(item: ReviewItem) -> str:
+    shortcode = item.shortcode.replace("`", "")
     if item.post_url:
-        return f"[`{item.shortcode}`]({item.post_url})"
-    return f"`{item.shortcode}`"
+        url = urllib.parse.quote(
+            item.post_url, safe=":/?&=#%@,;!$'*+~-._"
+        )
+        return f"[`{shortcode}`]({url})"
+    return f"`{shortcode}`"
 
 
 def _thumbnail_cell(item: ReviewItem) -> str:
@@ -258,10 +269,16 @@ class GitHubClient:
                 error_body = read_limited(exc, 512 * 1024).decode(
                     "utf-8", errors="replace"
                 )
-            except ValueError:
+            except (ValueError, http.client.HTTPException, OSError):
                 error_body = ""
             raise GitHubAPIError(exc.code, error_body[:500], path) from exc
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        except (
+            urllib.error.URLError,
+            http.client.HTTPException,
+            TimeoutError,
+            OSError,
+            ValueError,
+        ) as exc:
             raise GitHubAPIError(0, str(exc), path) from exc
 
         if not body.strip():
@@ -508,6 +525,8 @@ class ReviewPublisher:
         files: dict[str, str],
         rebase_files: Callable[[Callable[[str], str | None]], dict[str, str]]
         | None = None,
+        render_review: Callable[[dict[str, str]], tuple[str, str, str]]
+        | None = None,
     ) -> PullRequestResult:
         head = validate_review_branch(base_branch, branch_name)
         if not files:
@@ -548,9 +567,26 @@ class ReviewPublisher:
                         0, "rebase_files must return a files mapping", "/git/trees"
                     )
 
+            loop_commit_message = commit_message
+            loop_pr_title = pr_title
+            loop_pr_body = pr_body
+            if render_review is not None:
+                rendered = render_review(final_files)
+                if (
+                    not isinstance(rendered, tuple)
+                    or len(rendered) != 3
+                    or not all(isinstance(part, str) for part in rendered)
+                ):
+                    raise GitHubAPIError(
+                        0,
+                        "render_review must return (commit_message, pr_title, pr_body)",
+                        "/pulls",
+                    )
+                loop_commit_message, loop_pr_title, loop_pr_body = rendered
+
             commit_sha = self._build_commit(
                 base_commit_sha=base_commit_sha,
-                commit_message=commit_message,
+                commit_message=loop_commit_message,
                 files=final_files,
             )
 
@@ -569,10 +605,10 @@ class ReviewPublisher:
                     "POST",
                     "/pulls",
                     {
-                        "title": pr_title,
+                        "title": loop_pr_title,
                         "head": branch,
                         "base": base_branch,
-                        "body": pr_body,
+                        "body": loop_pr_body,
                     },
                 )
             except GitHubAPIError:

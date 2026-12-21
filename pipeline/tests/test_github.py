@@ -430,6 +430,41 @@ class GitHubPublisherTests(unittest.TestCase):
         paths = [path for _, path, _ in api.calls]
         self.assertIn("/repos/owner/repo/git/blobs/big-blob-sha", paths)
 
+    def test_render_review_rewrites_metadata_after_rebase(self):
+        api = FakeGitHubAPI(file_contents={"data/recipes.json": "base\n"})
+        publisher = ReviewPublisher(api, "owner/repo")
+
+        def rebase(read_base_file):
+            return {"data/recipes.json": (read_base_file("data/recipes.json") or "") + "new\n"}
+
+        def render(final_files):
+            self.assertEqual(final_files["data/recipes.json"], "base\nnew\n")
+            return "commit msg", "Rendered PR title", "Rendered PR body"
+
+        publisher.open_review_pr(
+            base_branch="main",
+            branch_name="pipeline/ingest-20260101-000000-abcdef1",
+            commit_message="old commit",
+            pr_title="old title",
+            pr_body="old body",
+            files={"data/recipes.json": "stale\n"},
+            rebase_files=rebase,
+            render_review=render,
+        )
+        commit_payload = [
+            payload
+            for method, path, payload in api.calls
+            if method == "POST" and path.endswith("/git/commits")
+        ][0]
+        pr_payload = [
+            payload
+            for method, path, payload in api.calls
+            if method == "POST" and path.endswith("/pulls")
+        ][0]
+        self.assertEqual(commit_payload["message"], "commit msg")
+        self.assertEqual(pr_payload["title"], "Rendered PR title")
+        self.assertEqual(pr_payload["body"], "Rendered PR body")
+
     def test_no_review_changes_error_when_rebased_tree_matches_base(self):
         api = FakeGitHubAPI(unchanged_tree=True)
         publisher = ReviewPublisher(api, "owner/repo")
@@ -567,10 +602,10 @@ class GitHubPublisherTests(unittest.TestCase):
         self.assertIn("Delete any rejected candidate", body)
         self.assertIn("`data/recipes.json`", body)
 
-    def test_pr_body_escapes_raw_html_from_ai_text_fields(self):
+    def test_pr_body_escapes_raw_html_and_markdown_links_from_ai_text_fields(self):
         item = make_review_item(
             "SC3",
-            title="<img src=x onerror=alert(1)> & special",
+            title="<img src=x onerror=alert(1)> & [x](https://evil.example)",
             categories=["main"],
             confidence=0.8,
             reason="<b>bold</b> & <script>alert(1)</script>",
@@ -579,8 +614,20 @@ class GitHubPublisherTests(unittest.TestCase):
         self.assertNotIn("<img src=x onerror", body)
         self.assertNotIn("<script>", body)
         self.assertNotIn("<b>bold</b>", body)
-        self.assertIn("&lt;img src=x onerror=alert(1)&gt; &amp; special", body)
+        self.assertNotIn("[x](https://evil.example)", body)
+        self.assertIn("&lt;img src=x onerror=alert\\(1\\)&gt; &amp;", body)
+        self.assertIn("\\[x\\]\\(https://evil.example\\)", body)
         self.assertIn("&lt;b&gt;bold&lt;/b&gt; &amp; &lt;script&gt;", body)
+
+    def test_shortcode_link_encodes_unsafe_post_url_characters(self):
+        item = make_review_item("SC4", title="Test")
+        item.post_url = "https://www.instagram.com/p/SC4/) evil [x]"
+        body = build_ingest_pr_body([item], profile="khairulaming")
+        self.assertIn(
+            "[`SC4`](https://www.instagram.com/p/SC4/%29%20evil%20%5Bx%5D)",
+            body,
+        )
+        self.assertNotIn("SC4/) evil", body)
 
     def test_enrich_pr_body_has_ingredients_and_manual_override_note(self):
         item = make_review_item(

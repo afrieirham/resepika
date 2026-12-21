@@ -569,9 +569,11 @@ def _run_ingest_inner(
         if dry_run:
             report.planned_content = new_content
         else:
+            original_candidate_items = list(report.candidate_items)
             included_candidate_ids: list[set[str]] = [
                 {recipe.id for recipe in report.candidates}
             ]
+            rendered_metadata: dict[str, str] = {}
 
             def rebase_ingest(
                 read_base_file,
@@ -597,6 +599,23 @@ def _run_ingest_inner(
                 }
                 return {_data_path: serialize_recipes(additions + base_recipes)}
 
+            def render_ingest(final_files: dict[str, str]) -> tuple[str, str, str]:
+                included = included_candidate_ids[0]
+                items = [
+                    item
+                    for item in original_candidate_items
+                    if item.shortcode in included
+                ]
+                title = f"feat(pipeline): add {len(items)} candidate recipe(s)"
+                body = build_ingest_pr_body(
+                    items,
+                    profile=settings.ig_profile,
+                    data_file=data_path,
+                )
+                rendered_metadata["title"] = title
+                rendered_metadata["body"] = body
+                return title, title, body
+
             try:
                 result = publisher.open_review_pr(
                     base_branch=settings.github_base_branch,
@@ -606,6 +625,7 @@ def _run_ingest_inner(
                     pr_body=pr_body,
                     files={data_path: new_content},
                     rebase_files=rebase_ingest,
+                    render_review=render_ingest,
                 )
             except NoReviewChangesError as exc:
                 logger.info("Review PR not needed for ingest: %s", exc)
@@ -617,6 +637,9 @@ def _run_ingest_inner(
             else:
                 report.pull_request = result
                 report.branch = result.branch
+                if rendered_metadata:
+                    report.pr_title = rendered_metadata.get("title", pr_title)
+                    report.pr_body = rendered_metadata.get("body", pr_body)
                 included_ids = included_candidate_ids[0]
                 report.candidates = [
                     recipe
@@ -862,7 +885,11 @@ def _run_enrich_existing_inner(
             report.planned_content = new_content
         else:
             updated_by_id = {recipe.id: recipe for recipe in report.updated_recipes}
+            original_items_by_id = {item.shortcode: item for item in report.items}
             included_enrich_ids: list[set[str]] = [set(changed_order)]
+            included_enrich_recipes: list[dict[str, Recipe]] = [{}]
+            rendered_metadata: dict[str, str] = {}
+            rendered_items: list[list[ReviewItem]] = []
 
             def rebase_enrich(
                 read_base_file,
@@ -879,6 +906,7 @@ def _run_enrich_existing_inner(
                 )
                 merged_recipes: list[Recipe] = []
                 included: set[str] = set()
+                included_merged: dict[str, Recipe] = {}
                 for base_recipe in base_recipes:
                     proposed = _updated_by_id.get(base_recipe.id)
                     if proposed is None:
@@ -887,9 +915,41 @@ def _run_enrich_existing_inner(
                     merged = _merge_override_recipe(base_recipe, proposed)
                     if merged != base_recipe:
                         included.add(base_recipe.id)
+                        included_merged[base_recipe.id] = merged
                     merged_recipes.append(merged)
                 included_enrich_ids[0] = included
+                included_enrich_recipes[0] = included_merged
                 return {_data_path: serialize_recipes(merged_recipes)}
+
+            def render_enrich(final_files: dict[str, str]) -> tuple[str, str, str]:
+                included = included_enrich_ids[0]
+                merged_map = included_enrich_recipes[0]
+                items: list[ReviewItem] = []
+                for recipe_id in changed_order:
+                    if recipe_id not in included:
+                        continue
+                    recipe = merged_map.get(recipe_id)
+                    original_item = original_items_by_id.get(recipe_id)
+                    if recipe is None or original_item is None:
+                        continue
+                    items.append(
+                        ReviewItem(
+                            shortcode=recipe_id,
+                            title=recipe.title,
+                            thumbnail_url=recipe.thumbnailUrl,
+                            categories=list(recipe.categories),
+                            ingredients=list(recipe.ingredients),
+                            confidence=original_item.confidence,
+                            reason=original_item.reason,
+                            post_url=recipe.postUrl,
+                        )
+                    )
+                title = f"chore(pipeline): enrich {len(items)} existing recipe(s)"
+                body = build_enrich_pr_body(items, data_file=data_path)
+                rendered_metadata["title"] = title
+                rendered_metadata["body"] = body
+                rendered_items[:] = [items]
+                return title, title, body
 
             try:
                 result = publisher.open_review_pr(
@@ -900,6 +960,7 @@ def _run_enrich_existing_inner(
                     pr_body=pr_body,
                     files={data_path: new_content},
                     rebase_files=rebase_enrich,
+                    render_review=render_enrich,
                 )
             except NoReviewChangesError as exc:
                 logger.info("Review PR not needed for enrichment: %s", exc)
@@ -911,20 +972,34 @@ def _run_enrich_existing_inner(
             else:
                 report.pull_request = result
                 report.branch = result.branch
+                if rendered_metadata:
+                    report.pr_title = rendered_metadata.get("title", pr_title)
+                    report.pr_body = rendered_metadata.get("body", pr_body)
                 included_ids = included_enrich_ids[0]
-                report.updated_recipes = [
-                    recipe
-                    for recipe in report.updated_recipes
-                    if recipe.id in included_ids
-                ]
+                merged_map = included_enrich_recipes[0]
+                if merged_map:
+                    report.updated_recipes = [
+                        merged_map[recipe_id]
+                        for recipe_id in changed_order
+                        if recipe_id in included_ids and recipe_id in merged_map
+                    ]
+                else:
+                    report.updated_recipes = [
+                        recipe
+                        for recipe in report.updated_recipes
+                        if recipe.id in included_ids
+                    ]
                 included_shortcodes = {
                     recipe.id for recipe in report.updated_recipes
                 }
-                report.items = [
-                    item
-                    for item in report.items
-                    if item.shortcode in included_shortcodes
-                ]
+                if rendered_items:
+                    report.items = rendered_items[0]
+                else:
+                    report.items = [
+                        item
+                        for item in report.items
+                        if item.shortcode in included_shortcodes
+                    ]
                 for recipe_id in changed_order:
                     if recipe_id not in included_ids:
                         continue

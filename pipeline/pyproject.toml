@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "resepika-pipeline"
+version = "0.1.0"
+description = "Ingestion, AI triage and review-PR pipeline for the static Resepika site"
+requires-python = ">=3.11"
+dependencies = [
+  "instaloader>=4.14,<5",
+  "boto3>=1.35,<2",
+  "Pillow>=10.4,<13",
+]
+
+[project.scripts]
+resepika-pipeline = "resepika_pipeline.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["resepika_pipeline*"]

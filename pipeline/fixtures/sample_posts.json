@@ -1,0 +1,62 @@
+{
+  "description": "Offline dry-run fixture for the Resepika ingestion pipeline. All AI results are precomputed sample values; no network calls are made.",
+  "posts": [
+    {
+      "shortcode": "SAMPLE001",
+      "caption": "Resepi Nasi Ayam Kampung\n\nBahan-bahan:\n1 ekor ayam\n2 cawan beras\n3 ulas bawang putih\n\nMasak nasi dan ayam sehingga empuk. Sedap dimakan panas-panas!",
+      "is_video": false,
+      "date_utc": "2026-01-15T09:30:00Z",
+      "image_path": "sample-thumb.jpg",
+      "ai_result": {
+        "is_recipe": true,
+        "confidence": 0.94,
+        "reason": "Kapsyen mengandungi senarai bahan dan langkah memasak nasi ayam.",
+        "title": "Nasi Ayam Kampung",
+        "meal_categories": ["main"],
+        "ingredients": ["1 ekor ayam", "2 cawan beras", "3 ulas bawang putih"]
+      }
+    },
+    {
+      "shortcode": "SAMPLE002",
+      "caption": "Promosi besar-besaran! Dapatkan botol air premium kami dengan diskaun 50% hari ini sahaja. Klik pautan di bio.",
+      "is_video": false,
+      "date_utc": "2026-01-14T08:00:00Z",
+      "image_path": "sample-thumb.jpg",
+      "ai_result": {
+        "is_recipe": false,
+        "confidence": 0.12,
+        "reason": "Promosi produk botol air, bukan resepi.",
+        "title": "",
+        "meal_categories": [],
+        "ingredients": []
+      }
+    },
+    {
+      "shortcode": "SAMPLE003",
+      "caption": "Video masak rendang ayam cepat untuk musim perayaan.\n\nBahan-bahan:\n1 ekor ayam\n1 paket rempah rendang\n2 cawan santan\n\nMasak sehingga pekat dan sedap.",
+      "is_video": true,
+      "date_utc": "2026-01-13T07:15:00Z",
+      "image_path": "sample-thumb.jpg",
+      "ai_result": {
+        "is_recipe": true,
+        "confidence": 0.88,
+        "reason": "Video resepi rendang ayam dengan senarai bahan.",
+        "title": "Rendang Ayam Cepat",
+        "meal_categories": ["main"],
+        "ingredients": ["1 ekor ayam", "1 paket rempah rendang", "2 cawan santan"]
+      }
+    },
+    {
+      "shortcode": "SAMPLE004",
+      "caption": "",
+      "is_video": false,
+      "date_utc": "2026-01-12T06:00:00Z"
+    },
+    {
+      "shortcode": "DQs-8VdExBg",
+      "caption": "This fixture post reuses an existing shortcode to demonstrate the existing-recipe skip.",
+      "is_video": false,
+      "date_utc": "2025-11-01T00:00:00Z"
+    }
+  ]
+}

@@ -1,28 +1,39 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { Resepi } from "@/types";
 import { useRedirectPopunder } from "@/hooks/useRedirectPopunder";
+import { createSearchIndex, searchRecipes } from "@/lib/search";
+
+const SEARCH_DEBOUNCE_MS = 300;
 
 function List({ resepi, term }: { term: string; resepi: Resepi[] }) {
-  const [filtered, setFiltered] = useState(resepi);
   const [searchTerm, setSearchTerm] = useState(term);
-  const [loading, setLoading] = useState(false);
+  const [debouncedTerm, setDebouncedTerm] = useState(term);
 
   const { onOpenPopunder } = useRedirectPopunder();
 
+  const searchIndex = useMemo(() => createSearchIndex(resepi), [resepi]);
+
+  const loading = searchTerm !== debouncedTerm;
+
   useEffect(() => {
-    const filtered = resepi.filter((item) => {
-      const currentRecipe = item.title.toLowerCase();
-      return currentRecipe.includes(searchTerm);
-    });
+    if (searchTerm === debouncedTerm) return;
 
     const timeout = setTimeout(() => {
-      setFiltered(filtered);
-      setLoading(false);
-    }, 500);
+      setDebouncedTerm(searchTerm);
+    }, SEARCH_DEBOUNCE_MS);
 
     return () => clearTimeout(timeout);
-  }, [searchTerm, resepi]);
+  }, [searchTerm, debouncedTerm]);
+
+  const filtered = useMemo(
+    () =>
+      searchRecipes(searchIndex, resepi, {
+        query: debouncedTerm,
+        categories: [],
+      }),
+    [searchIndex, resepi, debouncedTerm],
+  );
 
   const affiliates = [
     {
@@ -59,10 +70,10 @@ function List({ resepi, term }: { term: string; resepi: Resepi[] }) {
           value={searchTerm}
           onChange={(e) => {
             setSearchTerm(e.target.value.toLocaleLowerCase());
-            setLoading(true);
           }}
           placeholder="Cari resepi..."
-          className="border-input bg-background ring-offset-background placeholder:text-muted-foreground focus-visible:ring-ring mx-auto flex h-10 w-full max-w-sm rounded-md border px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+          aria-label="Cari resepi"
+          className="border-input bg-background ring-offset-background placeholder:text-muted-foreground focus-visible:ring-ring mx-auto flex h-10 w-full max-w-sm rounded-md border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
         />
         <div className="text-center">
           <a
@@ -111,7 +122,7 @@ function List({ resepi, term }: { term: string; resepi: Resepi[] }) {
       >
         {filtered.map((resepi) => (
           <a
-            key={resepi.postUrl}
+            key={resepi.id}
             href={resepi.postUrl}
             target="_blank"
             onClick={() => {

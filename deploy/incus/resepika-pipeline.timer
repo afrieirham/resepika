@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Resepika ingestion pipeline every two hours (persistent across restarts)
+
+[Timer]
+OnCalendar=*-*-* 00/2:15:00
+RandomizedDelaySec=300
+Persistent=true
+Unit=resepika-pipeline.service
+
+[Install]
+WantedBy=timers.target

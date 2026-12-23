@@ -99,11 +99,14 @@ Triage criteria:
   from the caption (using the dish name when that is all that is given),
   `meal_categories` uses allowed ids only when identifiable, `ingredients` are
   taken from the caption when present (empty array otherwise), and `confidence`
-  reflects certainty.
+  reflects confidence that the post is a recipe (low for non-recipes/uncertain
+  cases).
 - Non-recipe content stays rejected: product promotions/ads/giveaways/Shopee
   links, event/class announcements, store/restaurant operations, personal
   updates/vlogs/greetings, jokes/reflections, travel recaps, and other
-  non-recipe posts.
+  non-recipe posts. These exclusions take priority even if the post mentions a
+  dish or ingredient (e.g. a cooking-class ad or restaurant promo naming a
+  dish).
 
 Validation/repair rules:
 

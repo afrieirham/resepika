@@ -20,6 +20,14 @@ def ai_response(content: str) -> dict:
     return {"choices": [{"message": {"content": content}}]}
 
 
+def capturing_transport(response_payload: dict, calls: list[dict]):
+    def transport(url, headers, payload, timeout):
+        calls.append(payload)
+        return ai_response(json.dumps(response_payload))
+
+    return transport
+
+
 VALID_PAYLOAD = {
     "is_recipe": True,
     "confidence": 0.87,
@@ -258,11 +266,9 @@ class AIClientTests(unittest.TestCase):
         }
         calls = []
 
-        def transport(url, headers, payload, timeout):
-            calls.append(payload)
-            return ai_response(json.dumps(teaser_payload))
-
-        result = self.make_client(transport).triage(
+        result = self.make_client(
+            capturing_transport(teaser_payload, calls)
+        ).triage(
             "Resepi Ayam Bakar Madu! Resepi penuh dalam video.",
             shortcode="TEASER1",
         )
@@ -279,6 +285,7 @@ class AIClientTests(unittest.TestCase):
         self.assertIn(
             "does not need to contain full ingredients or cooking steps", system_prompt
         )
+        self.assertIn("confidence that the post is a recipe", system_prompt)
         self.assertIn("concise dish/recipe title", system_prompt)
         self.assertIn("only a dish name is given", system_prompt)
         self.assertIn("when identifiable", system_prompt)
@@ -315,12 +322,9 @@ class AIClientTests(unittest.TestCase):
         for caption, response_payload in cases:
             with self.subTest(caption=caption):
                 calls = []
-
-                def transport(url, headers, payload, timeout):
-                    calls.append(payload)
-                    return ai_response(json.dumps(response_payload))
-
-                result = self.make_client(transport).triage(caption)
+                result = self.make_client(
+                    capturing_transport(response_payload, calls)
+                ).triage(caption)
                 self.assertFalse(result.is_recipe)
                 self.assertEqual(result.title, "")
                 self.assertEqual(result.meal_categories, [])
@@ -338,8 +342,62 @@ class AIClientTests(unittest.TestCase):
                     "personal updates/vlogs/greetings",
                     "jokes/reflections",
                     "travel recaps",
+                    "take priority even if a dish or ingredient is mentioned",
                 ):
                     self.assertIn(exclusion, system_prompt)
+
+    def test_class_store_and_promo_posts_naming_a_dish_are_rejected(self):
+        cases = [
+            (
+                "Kelas memasak rendang ayam dibuka! Daftar sekarang, tempat terhad.",
+                {
+                    "is_recipe": False,
+                    "confidence": 0.12,
+                    "reason": "Pengumuman kelas memasak, bukan resepi.",
+                    "title": "",
+                    "meal_categories": [],
+                    "ingredients": [],
+                },
+            ),
+            (
+                "Restoran kami buka cawangan baharu di Shah Alam! "
+                "Jom singgah cuba ayam gepuk kami.",
+                {
+                    "is_recipe": False,
+                    "confidence": 0.1,
+                    "reason": "Kemas kini operasi restoran, bukan resepi.",
+                    "title": "",
+                    "meal_categories": [],
+                    "ingredients": [],
+                },
+            ),
+            (
+                "Promosi periuk untuk masak rendang ayam! Guna kod Shopee diskaun 40%.",
+                {
+                    "is_recipe": False,
+                    "confidence": 0.09,
+                    "reason": "Promosi produk periuk, bukan resepi.",
+                    "title": "",
+                    "meal_categories": [],
+                    "ingredients": [],
+                },
+            ),
+        ]
+        for caption, response_payload in cases:
+            with self.subTest(caption=caption):
+                calls = []
+                result = self.make_client(
+                    capturing_transport(response_payload, calls)
+                ).triage(caption)
+                self.assertFalse(result.is_recipe)
+                self.assertEqual(result.title, "")
+                self.assertEqual(result.meal_categories, [])
+                self.assertEqual(result.ingredients, [])
+                system_prompt = calls[0]["messages"][0]["content"].lower()
+                self.assertIn(
+                    "take priority even if a dish or ingredient is mentioned",
+                    system_prompt,
+                )
 
     def test_retries_invalid_json_with_repair_prompt_and_backoff(self):
         responses = [

@@ -96,7 +96,8 @@ Triage criteria:
   caption shares ingredients or cooking steps. The caption does **not** need to
   contain full ingredients or steps (for example when the recipe is in the
   video). For accepted recipes, `title` is the concise dish/recipe title derived
-  from the caption (using the dish name when that is all that is given),
+  from the caption (using the dish name when given, or a concise title from the
+  recipe/recipe-video announcement when no dish name is given),
   `meal_categories` uses allowed ids only when identifiable, `ingredients` are
   taken from the caption when present (empty array otherwise), and `confidence`
   reflects confidence that the post is a recipe (low for non-recipes/uncertain

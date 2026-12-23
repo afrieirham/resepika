@@ -287,10 +287,39 @@ class AIClientTests(unittest.TestCase):
         )
         self.assertIn("confidence that the post is a recipe", system_prompt)
         self.assertIn("concise dish/recipe title", system_prompt)
-        self.assertIn("only a dish name is given", system_prompt)
+        self.assertIn("use the dish name if given", system_prompt)
+        self.assertIn("concise title from the recipe/recipe-video announcement", system_prompt)
         self.assertIn("when identifiable", system_prompt)
         self.assertIn("empty array when the caption lists none", system_prompt)
-        self.assertIn("if no dish or recipe is identifiable", system_prompt)
+
+    def test_recipe_video_announcement_without_dish_name_is_accepted(self):
+        announcement_payload = {
+            "is_recipe": True,
+            "confidence": 0.7,
+            "reason": "Kapsyen mengumumkan resepi video baharu.",
+            "title": "Resepi Video Baharu",
+            "meal_categories": [],
+            "ingredients": [],
+        }
+        calls = []
+
+        result = self.make_client(
+            capturing_transport(announcement_payload, calls)
+        ).triage(
+            "Resepi video baharu akan datang malam ini! Nantikan.",
+            shortcode="ANNOUNCE1",
+        )
+        self.assertTrue(result.is_recipe)
+        self.assertEqual(result.title, "Resepi Video Baharu")
+        self.assertEqual(result.meal_categories, [])
+        self.assertEqual(result.ingredients, [])
+        self.assertEqual(result.confidence, 0.7)
+
+        system_prompt = calls[0]["messages"][0]["content"].lower()
+        self.assertIn(
+            "concise title from the recipe/recipe-video announcement", system_prompt
+        )
+        self.assertNotIn('if no dish or recipe is identifiable', system_prompt)
 
     def test_promo_and_personal_posts_are_rejected(self):
         cases = [

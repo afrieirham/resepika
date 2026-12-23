@@ -284,14 +284,14 @@ Return ONLY one JSON object (no markdown, no extra text) with exactly these keys
 - "is_recipe": boolean
 - "confidence": number from 0 to 1 reflecting confidence that the post is a recipe (high for confident recipe posts, low for non-recipes or uncertain cases)
 - "reason": short explanation (one sentence)
-- "title": concise dish/recipe title derived from the caption; if only a dish name is given, use it; required when is_recipe is true, otherwise empty string
+- "title": concise dish/recipe title derived from the caption; use the dish name if given, or a concise title from the recipe/recipe-video announcement if no dish name is given; required when is_recipe is true, otherwise empty string
 - "meal_categories": array using ONLY ids from the allowed list below when identifiable from the dish/recipe (0 or more, no duplicates)
 - "ingredients": array of ingredient strings from the caption when present; empty array when the caption lists none or when is_recipe is false
 
 Allowed meal_categories ids:
 {category_lines}
 
-Do not invent category ids outside the allowed list. Do not reject a dish/recipe post just because ingredients or steps are missing from the caption. If no dish or recipe is identifiable, set "is_recipe" to false."""
+Do not invent category ids outside the allowed list. Do not reject a dish/recipe post just because ingredients or steps are missing from the caption."""
 
 
 def _user_prompt(

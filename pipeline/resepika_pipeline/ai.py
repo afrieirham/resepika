@@ -12,15 +12,7 @@ import uuid
 from typing import Any, Callable
 
 from .http_utils import read_limited
-from .models import AiResult
-
-
-_LEGACY_OPENCODE_GO_MODEL_PREFIX = "opencode-go/"
-
-
-def normalize_model_id(model: str) -> str:
-    """Return the direct-API model id without the legacy OpenCode Go prefix."""
-    return model.removeprefix(_LEGACY_OPENCODE_GO_MODEL_PREFIX)
+from .models import AiResult, normalize_model_id
 
 
 class AIError(RuntimeError):

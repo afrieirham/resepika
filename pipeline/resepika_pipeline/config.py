@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
 
-from .ai import normalize_model_id
+from .models import normalize_model_id
 
 
 DEFAULT_AI_BASE_URL = "https://opencode.ai/inference/go/v1"

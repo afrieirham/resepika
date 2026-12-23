@@ -167,7 +167,7 @@ class DeploymentDefaultsTests(unittest.TestCase):
                 self.assertIn("deepseek-v4.1-flash", text)
                 self.assertIn("x-opencode-session", text)
                 self.assertNotIn("https://opencode.ai/go/v1", text)
-                self.assertNotIn("default `opencode-go/deepseek", text)
+                self.assertNotIn("opencode-go/deepseek", text)
 
 
 if __name__ == "__main__":

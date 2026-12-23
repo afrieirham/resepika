@@ -143,6 +143,23 @@ class ValidationTests(unittest.TestCase):
         with self.assertRaises(AIResponseError):
             validate_ai_result([], self.definitions)
 
+    def test_recipe_teaser_without_ingredients_is_valid(self):
+        result = validate_ai_result(
+            {
+                "is_recipe": True,
+                "confidence": 0.82,
+                "reason": "Kapsyen mengumumkan resepi ayam bakar madu dalam video.",
+                "title": "Ayam Bakar Madu",
+                "meal_categories": ["main"],
+                "ingredients": [],
+            },
+            self.definitions,
+        )
+        self.assertTrue(result.is_recipe)
+        self.assertEqual(result.title, "Ayam Bakar Madu")
+        self.assertEqual(result.meal_categories, ["main"])
+        self.assertEqual(result.ingredients, [])
+
     def test_non_recipe_does_not_require_title(self):
         result = validate_ai_result(
             {
@@ -229,6 +246,100 @@ class AIClientTests(unittest.TestCase):
         self.assertIn(caption, user_message)
         self.assertNotIn("caption truncated", user_message)
         self.assertNotIn("[...", user_message)
+
+    def test_recipe_teaser_without_ingredients_or_steps_is_accepted(self):
+        teaser_payload = {
+            "is_recipe": True,
+            "confidence": 0.86,
+            "reason": "Kapsyen mengumumkan resepi ayam bakar madu dalam video.",
+            "title": "Ayam Bakar Madu",
+            "meal_categories": ["main"],
+            "ingredients": [],
+        }
+        calls = []
+
+        def transport(url, headers, payload, timeout):
+            calls.append(payload)
+            return ai_response(json.dumps(teaser_payload))
+
+        result = self.make_client(transport).triage(
+            "Resepi Ayam Bakar Madu! Resepi penuh dalam video.",
+            shortcode="TEASER1",
+        )
+        self.assertTrue(result.is_recipe)
+        self.assertEqual(result.title, "Ayam Bakar Madu")
+        self.assertEqual(result.meal_categories, ["main"])
+        self.assertEqual(result.ingredients, [])
+        self.assertEqual(result.confidence, 0.86)
+
+        system_prompt = calls[0]["messages"][0]["content"].lower()
+        self.assertNotIn("could cook from", system_prompt)
+        self.assertIn("recipe video", system_prompt)
+        self.assertIn("teased", system_prompt)
+        self.assertIn(
+            "does not need to contain full ingredients or cooking steps", system_prompt
+        )
+        self.assertIn("concise dish/recipe title", system_prompt)
+        self.assertIn("only a dish name is given", system_prompt)
+        self.assertIn("when identifiable", system_prompt)
+        self.assertIn("empty array when the caption lists none", system_prompt)
+        self.assertIn("if no dish or recipe is identifiable", system_prompt)
+
+    def test_promo_and_personal_posts_are_rejected(self):
+        cases = [
+            (
+                "GIVEAWAY! Dapatkan botol air premium dengan diskaun 50%! "
+                "Klik link Shopee di bio.",
+                {
+                    "is_recipe": False,
+                    "confidence": 0.1,
+                    "reason": "Promosi produk dan giveaway Shopee, bukan resepi.",
+                    "title": "",
+                    "meal_categories": [],
+                    "ingredients": [],
+                },
+            ),
+            (
+                "Selamat pagi semua! Vlog perjalanan kami ke Melaka minggu lepas. "
+                "Terima kasih atas sokongan.",
+                {
+                    "is_recipe": False,
+                    "confidence": 0.08,
+                    "reason": "Kemas kini peribadi dan vlog perjalanan, bukan resepi.",
+                    "title": "",
+                    "meal_categories": [],
+                    "ingredients": [],
+                },
+            ),
+        ]
+        for caption, response_payload in cases:
+            with self.subTest(caption=caption):
+                calls = []
+
+                def transport(url, headers, payload, timeout):
+                    calls.append(payload)
+                    return ai_response(json.dumps(response_payload))
+
+                result = self.make_client(transport).triage(caption)
+                self.assertFalse(result.is_recipe)
+                self.assertEqual(result.title, "")
+                self.assertEqual(result.meal_categories, [])
+                self.assertEqual(result.ingredients, [])
+                self.assertEqual(result.confidence, response_payload["confidence"])
+
+                system_prompt = calls[0]["messages"][0]["content"].lower()
+                for exclusion in (
+                    "product promotions",
+                    "ads",
+                    "giveaways",
+                    "shopee links",
+                    "event or cooking class announcements",
+                    "store/restaurant operations",
+                    "personal updates/vlogs/greetings",
+                    "jokes/reflections",
+                    "travel recaps",
+                ):
+                    self.assertIn(exclusion, system_prompt)
 
     def test_retries_invalid_json_with_repair_prompt_and_backoff(self):
         responses = [

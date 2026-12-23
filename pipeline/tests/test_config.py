@@ -86,6 +86,14 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(settings.enrich_limit, 10)
             settings.require_live_config()
 
+    def test_legacy_opencode_go_model_prefix_is_stripped_in_settings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings.from_env(
+                env={"AI_MODEL": "opencode-go/glm-5.3-flash"},
+                repo_root=Path(tmp),
+            )
+            self.assertEqual(settings.ai_model, "glm-5.3-flash")
+
     def test_invalid_numeric_ranges_are_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

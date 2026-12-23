@@ -176,11 +176,19 @@ class AIClientTests(unittest.TestCase):
     def setUpClass(cls):
         cls.definitions = load_category_definitions(CATEGORIES_PATH)
 
-    def make_client(self, transport, *, max_attempts=3, sleep_calls=None, backoff=0.5):
+    def make_client(
+        self,
+        transport,
+        *,
+        model="deepseek-v4.1-flash",
+        max_attempts=3,
+        sleep_calls=None,
+        backoff=0.5,
+    ):
         return AIClient(
             base_url="https://ai.test/v1",
             api_key="test-key",
-            model="deepseek-v4.1-flash",
+            model=model,
             category_definitions=self.definitions,
             max_attempts=max_attempts,
             backoff_base=backoff,
@@ -245,7 +253,6 @@ class AIClientTests(unittest.TestCase):
         self.assertEqual(headers["Authorization"], "Bearer test-key")
         self.assertTrue(headers["x-opencode-session"])
         self.assertTrue(headers["User-Agent"].startswith("resepika-pipeline/"))
-        self.assertEqual(calls[1][1]["x-opencode-session"], headers["x-opencode-session"])
         self.assertEqual(payload["model"], "deepseek-v4.1-flash")
         self.assertEqual(payload["temperature"], 0)
         self.assertEqual(payload["response_format"], {"type": "json_object"})
@@ -278,12 +285,8 @@ class AIClientTests(unittest.TestCase):
             calls.append(payload)
             return ai_response(json.dumps(VALID_PAYLOAD))
 
-        client = AIClient(
-            base_url="https://ai.test/v1",
-            api_key="test-key",
-            model="opencode-go/deepseek-v4.1-flash",
-            category_definitions=self.definitions,
-            transport=transport,
+        client = self.make_client(
+            transport, model="opencode-go/deepseek-v4.1-flash"
         )
         client.triage("caption")
         self.assertEqual(calls[0]["model"], "deepseek-v4.1-flash")

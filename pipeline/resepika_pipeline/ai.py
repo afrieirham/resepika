@@ -15,6 +15,14 @@ from .http_utils import read_limited
 from .models import AiResult
 
 
+_LEGACY_OPENCODE_GO_MODEL_PREFIX = "opencode-go/"
+
+
+def normalize_model_id(model: str) -> str:
+    """Return the direct-API model id without the legacy OpenCode Go prefix."""
+    return model.removeprefix(_LEGACY_OPENCODE_GO_MODEL_PREFIX)
+
+
 class AIError(RuntimeError):
     """Base error for AI triage failures."""
 
@@ -382,9 +390,7 @@ class AIClient:
             raise AIClientError("AI_API_KEY is required")
         self.base_url = base_url
         self.api_key = api_key
-        if model.startswith("opencode-go/"):
-            model = model[len("opencode-go/") :]
-        self.model = model
+        self.model = normalize_model_id(model)
         self.session_id = str(uuid.uuid4())
         self.category_definitions = category_definitions
         self.timeout_seconds = timeout_seconds

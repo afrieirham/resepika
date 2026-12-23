@@ -8,6 +8,7 @@ import re
 import time
 import urllib.error
 import urllib.request
+import uuid
 from typing import Any, Callable
 
 from .http_utils import read_limited
@@ -381,7 +382,10 @@ class AIClient:
             raise AIClientError("AI_API_KEY is required")
         self.base_url = base_url
         self.api_key = api_key
+        if model.startswith("opencode-go/"):
+            model = model[len("opencode-go/") :]
         self.model = model
+        self.session_id = str(uuid.uuid4())
         self.category_definitions = category_definitions
         self.timeout_seconds = timeout_seconds
         self.max_attempts = max(1, max_attempts)
@@ -402,6 +406,7 @@ class AIClient:
             "Content-Type": "application/json",
             "Accept": "application/json",
             "User-Agent": "resepika-pipeline/0.1",
+            "x-opencode-session": self.session_id,
         }
 
     def _post_with_retries(self, payload: dict[str, Any]) -> dict[str, Any]:

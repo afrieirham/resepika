@@ -6,8 +6,8 @@ from pathlib import Path
 from typing import Mapping
 
 
-DEFAULT_AI_BASE_URL = "https://opencode.ai/go/v1"
-DEFAULT_AI_MODEL = "opencode-go/deepseek-v4.1-flash"
+DEFAULT_AI_BASE_URL = "https://opencode.ai/inference/go/v1"
+DEFAULT_AI_MODEL = "deepseek-v4.1-flash"
 DEFAULT_PUBLIC_MEDIA_URL = "https://storage.resepika.com"
 DEFAULT_IG_PROFILE = "khairulaming"
 DEFAULT_GITHUB_REPOSITORY = "afrieirham/resepika"

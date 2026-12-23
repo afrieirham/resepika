@@ -2,6 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from _support import REPO_ROOT
 from resepika_pipeline.config import ConfigError, Settings
 
 
@@ -16,8 +17,10 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(settings.ig_profile, "khairulaming")
             self.assertIsNone(settings.ig_max_posts)
             self.assertEqual(settings.ig_session_file, root / ".pipeline-state" / "instagram-session")
-            self.assertEqual(settings.ai_model, "opencode-go/deepseek-v4.1-flash")
-            self.assertEqual(settings.ai_base_url, "https://opencode.ai/go/v1")
+            self.assertEqual(settings.ai_model, "deepseek-v4.1-flash")
+            self.assertEqual(
+                settings.ai_base_url, "https://opencode.ai/inference/go/v1"
+            )
             self.assertEqual(settings.public_media_url, "https://storage.resepika.com")
             self.assertEqual(settings.media_region, "auto")
             self.assertEqual(settings.github_repository, "afrieirham/resepika")
@@ -136,6 +139,27 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaises(ConfigError) as ctx:
                 Settings.from_env(env={"IG_MAX_POSTS": "abc"}, repo_root=Path(tmp))
             self.assertIn("IG_MAX_POSTS", str(ctx.exception))
+
+
+class DeploymentDefaultsTests(unittest.TestCase):
+    def test_env_example_matches_go_endpoint_and_plain_model(self):
+        example = (REPO_ROOT / "deploy" / "incus" / "pipeline.env.example").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("AI_BASE_URL=https://opencode.ai/inference/go/v1", example)
+        self.assertIn("AI_MODEL=deepseek-v4.1-flash", example)
+        self.assertNotIn("https://opencode.ai/go/v1", example)
+        self.assertNotIn("opencode-go/deepseek", example)
+
+    def test_docs_reference_go_endpoint_plain_model_and_session_header(self):
+        for rel_path in ("README.md", "deploy/incus/README.md"):
+            with self.subTest(path=rel_path):
+                text = (REPO_ROOT / rel_path).read_text(encoding="utf-8")
+                self.assertIn("https://opencode.ai/inference/go/v1", text)
+                self.assertIn("deepseek-v4.1-flash", text)
+                self.assertIn("x-opencode-session", text)
+                self.assertNotIn("https://opencode.ai/go/v1", text)
+                self.assertNotIn("default `opencode-go/deepseek", text)
 
 
 if __name__ == "__main__":

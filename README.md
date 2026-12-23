@@ -115,7 +115,7 @@ All runtime configuration is environment based (no secrets committed; see [`depl
 - `STATE_DIR` — persistent state/AI cache/session directory (default `.pipeline-state/`, gitignored).
 - Path overrides: `RESEPIKA_DATA_FILE` (default `data/recipes.json`) and `RESEPIKA_CATEGORIES_FILE` (default `data/categories.json`).
 - Instagram: `IG_PROFILE`, `IG_SESSION_FILE`, optional `IG_MAX_POSTS` (raw-feed cap for explicit backfill/safety only; `0`/unset = no cap, normal runs use the incremental cursor; `--max-posts` CLI override).
-- AI (OpenCode Go, OpenAI-compatible): `AI_BASE_URL` (include `/v1`; pipeline appends `/chat/completions`), `AI_API_KEY`, `AI_MODEL` (default `opencode-go/deepseek-v4.1-flash`), `AI_MIN_RECIPE_CONFIDENCE`, retry/backoff vars.
+- AI (OpenCode Go, OpenAI-compatible): `AI_BASE_URL` (default `https://opencode.ai/inference/go/v1`; include `/v1`, pipeline appends `/chat/completions`), `AI_API_KEY`, `AI_MODEL` (plain API model id, default `deepseek-v4.1-flash`; a legacy `opencode-go/` prefix is stripped), `AI_MIN_RECIPE_CONFIDENCE`, retry/backoff vars. The pipeline sends the required `x-opencode-session` header automatically (stable per client run).
 - Media R2/S3: `R2_ENDPOINT_URL`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, `R2_REGION`, `PUBLIC_MEDIA_URL` (`S3_*` aliases supported), `THUMBNAIL_MAX_SIZE`, `THUMBNAIL_JPEG_QUALITY`.
 - GitHub: `GITHUB_TOKEN` (Contents + Pull requests read/write), `GITHUB_REPOSITORY`, `GITHUB_BASE_BRANCH=main`, `GITHUB_REVIEW_BRANCH_PREFIX=pipeline`, `GITHUB_MAX_ATTEMPTS`, `GITHUB_BACKOFF_BASE_SECONDS`.
 - `ENRICH_LIMIT` — default enrichment batch size (25; `--limit 0` = all).

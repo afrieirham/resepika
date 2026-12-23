@@ -5,9 +5,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
 
+from .models import normalize_model_id
 
-DEFAULT_AI_BASE_URL = "https://opencode.ai/go/v1"
-DEFAULT_AI_MODEL = "opencode-go/deepseek-v4.1-flash"
+
+DEFAULT_AI_BASE_URL = "https://opencode.ai/inference/go/v1"
+DEFAULT_AI_MODEL = "deepseek-v4.1-flash"
 DEFAULT_PUBLIC_MEDIA_URL = "https://storage.resepika.com"
 DEFAULT_IG_PROFILE = "khairulaming"
 DEFAULT_GITHUB_REPOSITORY = "afrieirham/resepika"
@@ -146,7 +148,9 @@ class Settings:
             ig_max_posts=_optional_int(env, "IG_MAX_POSTS"),
             ai_base_url=_clean(env, "AI_BASE_URL", DEFAULT_AI_BASE_URL) or DEFAULT_AI_BASE_URL,
             ai_api_key=_clean(env, "AI_API_KEY"),
-            ai_model=_clean(env, "AI_MODEL", DEFAULT_AI_MODEL) or DEFAULT_AI_MODEL,
+            ai_model=normalize_model_id(
+                _clean(env, "AI_MODEL", DEFAULT_AI_MODEL) or DEFAULT_AI_MODEL
+            ),
             ai_timeout_seconds=_float(env, "AI_TIMEOUT_SECONDS", 60.0),
             ai_max_attempts=_int(env, "AI_MAX_ATTEMPTS", 3),
             ai_backoff_base=_float(env, "AI_BACKOFF_BASE_SECONDS", 1.0),

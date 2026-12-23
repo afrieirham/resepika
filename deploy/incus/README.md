@@ -96,8 +96,14 @@ incus exec resepika -- chmod 600 /root/resepika/config/pipeline.env
 - **Paths**: `RESEPIKA_REPO_ROOT=/root/resepika/repo`, optional
   `RESEPIKA_DATA_FILE`/`RESEPIKA_CATEGORIES_FILE` overrides, and
   `STATE_DIR=/root/resepika/state`.
-- **OpenCode Go / AI**: `AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL`
-  (default `opencode-go/deepseek-v4.1-flash`), retry/confidence settings.
+- **OpenCode Go / AI**: `AI_BASE_URL` (default
+  `https://opencode.ai/inference/go/v1`), `AI_API_KEY`, `AI_MODEL` (plain API
+  model id, default `deepseek-v4.1-flash`; a legacy `opencode-go/` prefix is
+  stripped), retry/confidence settings. The pipeline sends the required
+  `x-opencode-session` header automatically (stable per client run). If
+  upgrading an existing container, update `AI_BASE_URL` and `AI_MODEL` in
+  `/root/resepika/config/pipeline.env` to these values (the old `/go/v1` path
+  returns HTTP 405).
 - **Instagram**: `IG_PROFILE`, `IG_SESSION_FILE`, optional `IG_MAX_POSTS`
   (raw-feed cap for explicit backfill/safety; `0`/unset = no cap — normal runs
   use the incremental state cursor).

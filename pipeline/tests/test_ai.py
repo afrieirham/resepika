@@ -176,11 +176,19 @@ class AIClientTests(unittest.TestCase):
     def setUpClass(cls):
         cls.definitions = load_category_definitions(CATEGORIES_PATH)
 
-    def make_client(self, transport, *, max_attempts=3, sleep_calls=None, backoff=0.5):
+    def make_client(
+        self,
+        transport,
+        *,
+        model="deepseek-v4.1-flash",
+        max_attempts=3,
+        sleep_calls=None,
+        backoff=0.5,
+    ):
         return AIClient(
             base_url="https://ai.test/v1",
             api_key="test-key",
-            model="opencode-go/deepseek-v4.1-flash",
+            model=model,
             category_definitions=self.definitions,
             max_attempts=max_attempts,
             backoff_base=backoff,
@@ -243,7 +251,9 @@ class AIClientTests(unittest.TestCase):
         url, headers, payload, timeout = calls[0]
         self.assertEqual(url, "https://ai.test/v1/chat/completions")
         self.assertEqual(headers["Authorization"], "Bearer test-key")
-        self.assertEqual(payload["model"], "opencode-go/deepseek-v4.1-flash")
+        self.assertTrue(headers["x-opencode-session"])
+        self.assertTrue(headers["User-Agent"].startswith("resepika-pipeline/"))
+        self.assertEqual(payload["model"], "deepseek-v4.1-flash")
         self.assertEqual(payload["temperature"], 0)
         self.assertEqual(payload["response_format"], {"type": "json_object"})
         self.assertEqual(len(payload["messages"]), 2)
@@ -252,6 +262,34 @@ class AIClientTests(unittest.TestCase):
         self.assertEqual(second_messages[2]["role"], "assistant")
         self.assertIn("invalid", second_messages[3]["content"])
         self.assertEqual(timeout, 60.0)
+
+    def test_session_header_is_stable_across_calls_on_same_client(self):
+        seen_headers = []
+
+        def transport(url, headers, payload, timeout):
+            seen_headers.append(dict(headers))
+            return ai_response(json.dumps(VALID_PAYLOAD))
+
+        client = self.make_client(transport)
+        client.triage("caption one", shortcode="SC1")
+        client.triage("caption two", shortcode="SC2")
+        self.assertEqual(len(seen_headers), 2)
+        session_ids = [h["x-opencode-session"] for h in seen_headers]
+        self.assertTrue(session_ids[0])
+        self.assertEqual(session_ids[0], session_ids[1])
+
+    def test_legacy_opencode_go_model_prefix_is_stripped(self):
+        calls = []
+
+        def transport(url, headers, payload, timeout):
+            calls.append(payload)
+            return ai_response(json.dumps(VALID_PAYLOAD))
+
+        client = self.make_client(
+            transport, model="opencode-go/deepseek-v4.1-flash"
+        )
+        client.triage("caption")
+        self.assertEqual(calls[0]["model"], "deepseek-v4.1-flash")
 
     def test_retries_transient_http_error_then_succeeds(self):
         attempts = {"count": 0}

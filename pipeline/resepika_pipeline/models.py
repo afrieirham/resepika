@@ -15,6 +15,7 @@ INSTAGRAM_POST_PATH_PATTERN = re.compile(
     re.IGNORECASE,
 )
 SAFE_SHORTCODE_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
+LEGACY_OPENCODE_GO_MODEL_PREFIX = "opencode-go/"
 RECIPE_FIELDS = (
     "id",
     "title",
@@ -29,6 +30,11 @@ RECIPE_FIELDS = (
 
 class DataValidationError(ValueError):
     """Raised when recipe/category data does not match the expected schema."""
+
+
+def normalize_model_id(model: str) -> str:
+    """Return the direct-API model id without the legacy OpenCode Go prefix."""
+    return model.removeprefix(LEGACY_OPENCODE_GO_MODEL_PREFIX)
 
 
 def recipe_id_from_post_url(post_url: str) -> str:

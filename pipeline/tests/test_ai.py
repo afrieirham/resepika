@@ -1,3 +1,4 @@
+import base64
 import json
 import unittest
 
@@ -427,6 +428,99 @@ class AIClientTests(unittest.TestCase):
                     "take priority even if a dish or ingredient is mentioned",
                     system_prompt,
                 )
+
+    def test_triage_with_images_sends_multimodal_user_content(self):
+        images = [b"\xff\xd8\xffjpeg-one", b"\xff\xd8\xffjpeg-two"]
+        calls = []
+
+        result = self.make_client(
+            capturing_transport(VALID_PAYLOAD, calls)
+        ).triage(
+            "Resepi dalam video, kapsyen pendek.",
+            shortcode="VIDM1",
+            images=images,
+        )
+        self.assertEqual(result.title, "Nasi Ayam")
+        content = calls[0]["messages"][1]["content"]
+        self.assertIsInstance(content, list)
+        self.assertEqual(len(content), 1 + len(images))
+        self.assertEqual(content[0]["type"], "text")
+        self.assertIn("Resepi dalam video, kapsyen pendek.", content[0]["text"])
+        self.assertIn("VIDM1", content[0]["text"])
+        for part, raw in zip(content[1:], images, strict=True):
+            self.assertEqual(part["type"], "image_url")
+            self.assertEqual(
+                part["image_url"]["url"],
+                "data:image/jpeg;base64," + base64.b64encode(raw).decode("ascii"),
+            )
+
+        system_prompt = calls[0]["messages"][0]["content"].lower()
+        self.assertIn("video frames", system_prompt)
+        self.assertIn("use both the caption and the video frames", system_prompt)
+        self.assertIn("take priority", system_prompt)
+
+    def test_empty_image_list_keeps_text_only_user_content(self):
+        calls = []
+        self.make_client(capturing_transport(VALID_PAYLOAD, calls)).triage(
+            "Kapsyen", shortcode="NOTIMG", images=[]
+        )
+        self.assertIsInstance(calls[0]["messages"][1]["content"], str)
+
+    def test_images_still_require_valid_structured_output_and_retry_with_images(self):
+        responses = [
+            ai_response("maaf bukan json"),
+            ai_response(json.dumps(VALID_PAYLOAD)),
+        ]
+        calls = []
+
+        def transport(url, headers, payload, timeout):
+            calls.append(payload)
+            return responses[len(calls) - 1]
+
+        client = self.make_client(transport, backoff=0)
+        result = client.triage(
+            "Kapsyen video", shortcode="VIDRETRY", images=[b"\xff\xd8\xffimg"]
+        )
+        self.assertEqual(result.title, "Nasi Ayam")
+        self.assertEqual(len(calls), 2)
+        for call in calls:
+            content = call["messages"][1]["content"]
+            self.assertIsInstance(content, list)
+            self.assertEqual(content[1]["type"], "image_url")
+        retry_messages = calls[1]["messages"]
+        self.assertEqual(len(retry_messages), 4)
+        self.assertEqual(retry_messages[2]["role"], "assistant")
+        self.assertIn("invalid", retry_messages[3]["content"])
+
+        calls_exhaust = []
+
+        def transport_always_invalid(url, headers, payload, timeout):
+            calls_exhaust.append(payload)
+            return ai_response("{}")
+
+        with self.assertRaises(AIClientError):
+            self.make_client(
+                transport_always_invalid, max_attempts=2, backoff=0
+            ).triage("Kapsyen", shortcode="VIDBAD", images=[b"\xff\xd8\xffimg"])
+        self.assertEqual(len(calls_exhaust), 2)
+
+    def test_system_prompt_tells_model_to_use_caption_and_video_frames(self):
+        calls = []
+        self.make_client(capturing_transport(VALID_PAYLOAD, calls)).triage(
+            "Kapsyen", shortcode="PROMPT1"
+        )
+        system_prompt = calls[0]["messages"][0]["content"].lower()
+        self.assertIn("use both the caption and the video frames", system_prompt)
+        self.assertIn("recipe text, ingredients, and cooking steps often appear", system_prompt)
+        self.assertIn("use them for title, meal_categories, and ingredients", system_prompt)
+        self.assertIn("still not a recipe post", system_prompt)
+        self.assertIn(
+            "derived from the caption and/or attached video frames", system_prompt
+        )
+        self.assertIn(
+            "from the caption and/or attached video frames", system_prompt
+        )
+        self.assertIn("no ingredients are legible in the frames", system_prompt)
 
     def test_retries_invalid_json_with_repair_prompt_and_backoff(self):
         responses = [

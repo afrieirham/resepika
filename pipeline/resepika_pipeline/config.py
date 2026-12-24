@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +15,12 @@ DEFAULT_PUBLIC_MEDIA_URL = "https://storage.resepika.com"
 DEFAULT_IG_PROFILE = "khairulaming"
 DEFAULT_GITHUB_REPOSITORY = "afrieirham/resepika"
 DEFAULT_GITHUB_API_URL = "https://api.github.com"
+DEFAULT_VIDEO_FRAME_COUNT = 6
+DEFAULT_VIDEO_FRAME_MAX_WIDTH = 768
+DEFAULT_VIDEO_MAX_BYTES = 150 * 1024 * 1024
+DEFAULT_VIDEO_DOWNLOAD_TIMEOUT_SECONDS = 30.0
+DEFAULT_VIDEO_FFMPEG_TIMEOUT_SECONDS = 30.0
+MAX_VIDEO_FRAME_COUNT = 8
 
 
 class ConfigError(RuntimeError):
@@ -93,6 +100,11 @@ class Settings:
     public_media_url: str
     thumbnail_max_size: int
     thumbnail_jpeg_quality: int
+    video_frame_count: int
+    video_frame_max_width: int
+    video_max_bytes: int
+    video_download_timeout_seconds: float
+    video_ffmpeg_timeout_seconds: float
 
     github_token: str | None
     github_repository: str
@@ -173,6 +185,23 @@ class Settings:
             or DEFAULT_PUBLIC_MEDIA_URL,
             thumbnail_max_size=_int(env, "THUMBNAIL_MAX_SIZE", 1080),
             thumbnail_jpeg_quality=_int(env, "THUMBNAIL_JPEG_QUALITY", 82),
+            video_frame_count=_int(
+                env, "VIDEO_FRAME_COUNT", DEFAULT_VIDEO_FRAME_COUNT
+            ),
+            video_frame_max_width=_int(
+                env, "VIDEO_FRAME_MAX_WIDTH", DEFAULT_VIDEO_FRAME_MAX_WIDTH
+            ),
+            video_max_bytes=_int(env, "VIDEO_MAX_BYTES", DEFAULT_VIDEO_MAX_BYTES),
+            video_download_timeout_seconds=_float(
+                env,
+                "VIDEO_DOWNLOAD_TIMEOUT_SECONDS",
+                DEFAULT_VIDEO_DOWNLOAD_TIMEOUT_SECONDS,
+            ),
+            video_ffmpeg_timeout_seconds=_float(
+                env,
+                "VIDEO_FFMPEG_TIMEOUT_SECONDS",
+                DEFAULT_VIDEO_FFMPEG_TIMEOUT_SECONDS,
+            ),
             github_token=_clean(env, "GITHUB_TOKEN"),
             github_repository=_clean(
                 env, "GITHUB_REPOSITORY", DEFAULT_GITHUB_REPOSITORY
@@ -233,6 +262,38 @@ class Settings:
                 self.thumbnail_jpeg_quality,
                 1 <= self.thumbnail_jpeg_quality <= 95,
                 "between 1 and 95",
+            ),
+            (
+                "VIDEO_FRAME_COUNT",
+                self.video_frame_count,
+                1 <= self.video_frame_count <= MAX_VIDEO_FRAME_COUNT,
+                f"between 1 and {MAX_VIDEO_FRAME_COUNT}",
+            ),
+            (
+                "VIDEO_FRAME_MAX_WIDTH",
+                self.video_frame_max_width,
+                1 <= self.video_frame_max_width <= 4096,
+                "between 1 and 4096",
+            ),
+            (
+                "VIDEO_MAX_BYTES",
+                self.video_max_bytes,
+                self.video_max_bytes >= 1,
+                ">= 1",
+            ),
+            (
+                "VIDEO_DOWNLOAD_TIMEOUT_SECONDS",
+                self.video_download_timeout_seconds,
+                math.isfinite(self.video_download_timeout_seconds)
+                and self.video_download_timeout_seconds > 0,
+                "a finite number > 0",
+            ),
+            (
+                "VIDEO_FFMPEG_TIMEOUT_SECONDS",
+                self.video_ffmpeg_timeout_seconds,
+                math.isfinite(self.video_ffmpeg_timeout_seconds)
+                and self.video_ffmpeg_timeout_seconds > 0,
+                "a finite number > 0",
             ),
             (
                 "GITHUB_MAX_ATTEMPTS",

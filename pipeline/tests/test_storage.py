@@ -50,6 +50,16 @@ class ImageStorageTests(unittest.TestCase):
             build_public_url("https://media.test", "/instagram/ABC.jpg"),
             "https://media.test/instagram/ABC.jpg",
         )
+        self.assertEqual(
+            build_public_url("media.test", "instagram/ABC.jpg"),
+            "https://media.test/instagram/ABC.jpg",
+        )
+        self.assertEqual(
+            build_public_url("media.test/base/", "/instagram/ABC.jpg"),
+            "https://media.test/base/instagram/ABC.jpg",
+        )
+        with self.assertRaises(ConfigError):
+            build_public_url("http://media.test", "instagram/ABC.jpg")
         with self.assertRaises(DataValidationError):
             build_image_key("../escape")
 
@@ -98,11 +108,12 @@ class ImageStorageTests(unittest.TestCase):
             access_key_id="access",
             secret_access_key="secret",
             region="auto",
-            public_media_url="https://media.test/",
+            public_media_url="media.test/",
             max_size=200,
             quality=75,
             client=fake_s3,
         )
+        self.assertEqual(uploader.public_media_url, "https://media.test")
         source = make_image_bytes(500, 500)
         stored = uploader.upload("Short_Code-1", source)
         self.assertEqual(stored.key, "instagram/Short_Code-1.jpg")
@@ -140,6 +151,13 @@ class ImageStorageTests(unittest.TestCase):
 
     def test_dry_run_media_store_never_uploads(self):
         store = DryRunMediaStore(public_media_url="https://media.test/", max_size=300)
+        self.assertEqual(store.public_media_url, "https://media.test")
+        self.assertEqual(store.plan("ABC").url, "https://media.test/instagram/ABC.jpg")
+        bare_store = DryRunMediaStore(public_media_url="media.test/")
+        self.assertEqual(bare_store.public_media_url, "https://media.test")
+        self.assertEqual(
+            bare_store.plan("ABC").url, "https://media.test/instagram/ABC.jpg"
+        )
         plan = store.plan("ABC")
         self.assertEqual(plan.key, "instagram/ABC.jpg")
         self.assertEqual(plan.url, "https://media.test/instagram/ABC.jpg")

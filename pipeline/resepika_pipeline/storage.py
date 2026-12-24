@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from io import BytesIO
 from typing import Any, Protocol
 
-from .config import ConfigError
+from .config import ConfigError, normalize_public_media_url
 from .models import require_shortcode
 
 
@@ -34,7 +34,8 @@ def build_image_key(shortcode: str) -> str:
 
 
 def build_public_url(public_media_url: str, key: str) -> str:
-    return f"{public_media_url.rstrip('/')}/{key.lstrip('/')}"
+    base = normalize_public_media_url(public_media_url)
+    return f"{base}/{key.lstrip('/')}"
 
 
 def optimize_image(
@@ -105,7 +106,7 @@ class MediaUploader:
         self.access_key_id = access_key_id
         self.secret_access_key = secret_access_key
         self.region = region
-        self.public_media_url = public_media_url
+        self.public_media_url = normalize_public_media_url(public_media_url)
         self.max_size = max_size
         self.quality = quality
         self._client = client
@@ -167,7 +168,7 @@ class DryRunMediaStore:
         max_size: int = 1080,
         quality: int = 82,
     ) -> None:
-        self.public_media_url = public_media_url
+        self.public_media_url = normalize_public_media_url(public_media_url)
         self.max_size = max_size
         self.quality = quality
 

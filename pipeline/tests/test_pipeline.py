@@ -989,6 +989,37 @@ class IngestPipelineTests(unittest.TestCase):
             self.assertEqual(settings.data_file.read_text(encoding="utf-8"), data_before)
             self.assertFalse(state_store.path.exists())
 
+    def test_dry_run_normalizes_scheme_less_public_media_url(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, _ = make_repo_settings(
+                Path(tmp),
+                [make_recipe("OLD1")],
+                env_extra={"PUBLIC_MEDIA_URL": "storage.resepika.com/"},
+            )
+            self.assertEqual(
+                settings.public_media_url, "https://storage.resepika.com"
+            )
+            report = run_ingest(
+                settings,
+                fixture_path=SAMPLE_FIXTURE_PATH,
+                now=NOW,
+                logger=null_logger(),
+            )
+            self.assertTrue(report.dry_run)
+            self.assertEqual(report.errors, [])
+            planned = json.loads(report.planned_content)
+            candidates = [entry for entry in planned if entry["id"] != "OLD1"]
+            self.assertEqual(len(candidates), 2)
+            for entry in candidates:
+                self.assertEqual(
+                    entry["thumbnailUrl"],
+                    f"https://storage.resepika.com/instagram/{entry['id']}.jpg",
+                )
+                self.assertIn(
+                    f"https://storage.resepika.com/instagram/{entry['id']}.jpg",
+                    report.pr_body,
+                )
+
     def test_ai_error_does_not_mark_seen_and_low_confidence_rejects(self):
         with tempfile.TemporaryDirectory() as tmp:
             settings, _ = make_repo_settings(Path(tmp), [make_recipe("OLD1")])

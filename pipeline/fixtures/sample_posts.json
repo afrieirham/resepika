@@ -33,17 +33,17 @@
     },
     {
       "shortcode": "SAMPLE003",
-      "caption": "Video masak rendang ayam cepat untuk musim perayaan.\n\nBahan-bahan:\n1 ekor ayam\n1 paket rempah rendang\n2 cawan santan\n\nMasak sehingga pekat dan sedap.",
+      "caption": "Video masak rendang ayam cepat untuk musim perayaan. Resepi penuh dalam video!",
       "is_video": true,
       "date_utc": "2026-01-13T07:15:00Z",
       "image_path": "sample-thumb.jpg",
       "ai_result": {
         "is_recipe": true,
         "confidence": 0.88,
-        "reason": "Video resepi rendang ayam dengan senarai bahan.",
+        "reason": "Video resepi rendang ayam; kapsyen hanya mengumumkan resepi.",
         "title": "Rendang Ayam Cepat",
         "meal_categories": ["main"],
-        "ingredients": ["1 ekor ayam", "1 paket rempah rendang", "2 cawan santan"]
+        "ingredients": []
       }
     },
     {

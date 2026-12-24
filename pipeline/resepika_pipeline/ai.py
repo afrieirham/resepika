@@ -274,20 +274,24 @@ def _system_prompt(category_definitions: list[dict[str, str]]) -> str:
         f'- "{item["id"]}" ({item["label"]})' for item in category_definitions
     )
     return f"""You are the recipe triage assistant for Resepika, a static Malaysian recipe collection sourced from Instagram (@khairulaming).
-Decide whether an Instagram caption is an actual recipe post that a reader could cook from, versus an advertisement, greeting, personal update, product promotion, or other non-recipe content.
+Decide whether an Instagram post, based on its caption, is primarily about a dish or recipe. This account often posts recipe videos where the recipe is shown in the video; the caption may only present, name, tease, or announce the dish or recipe video.
+
+Set "is_recipe" to true when the post is primarily about a dish or recipe: the dish or recipe is presented, named, teased, or announced as a recipe or recipe video, or the caption shares ingredients or cooking steps. The caption does NOT need to contain full ingredients or cooking steps for "is_recipe" to be true.
+
+Set "is_recipe" to false when the post is not primarily about a dish or recipe, including product promotions, ads, giveaways, Shopee links, event or cooking class announcements, store/restaurant operations, personal updates/vlogs/greetings, jokes/reflections, travel recaps, and other non-recipe content. Non-recipe exclusions take priority even if a dish or ingredient is mentioned (for example, a cooking class ad or restaurant promo that names a dish is still not a recipe post).
 
 Return ONLY one JSON object (no markdown, no extra text) with exactly these keys:
 - "is_recipe": boolean
-- "confidence": number from 0 to 1
+- "confidence": number from 0 to 1 reflecting confidence that the post is a recipe (high for confident recipe posts, low for non-recipes or uncertain cases)
 - "reason": short explanation (one sentence)
-- "title": concise recipe title; required when is_recipe is true, otherwise empty string
-- "meal_categories": array using ONLY ids from the allowed list below (0 or more, no duplicates)
-- "ingredients": array of ingredient strings in the caption (empty array if none or not a recipe)
+- "title": concise dish/recipe title derived from the caption; use the dish name if given, or a concise title from the recipe/recipe-video announcement if no dish name is given; required when is_recipe is true, otherwise empty string
+- "meal_categories": array using ONLY ids from the allowed list below when identifiable from the dish/recipe (0 or more, no duplicates)
+- "ingredients": array of ingredient strings from the caption when present; empty array when the caption lists none or when is_recipe is false
 
 Allowed meal_categories ids:
 {category_lines}
 
-If the caption has no real recipe or no clear dish/title, set "is_recipe" to false. Do not invent category ids outside the allowed list."""
+Do not invent category ids outside the allowed list. Do not reject a dish/recipe post just because ingredients or steps are missing from the caption."""
 
 
 def _user_prompt(

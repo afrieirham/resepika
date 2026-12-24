@@ -78,10 +78,10 @@ class IngestPipelineTests(unittest.TestCase):
                     "VID1": AiResult(
                         True,
                         0.85,
-                        "Video resepi dengan bahan.",
+                        "Video resepi; kapsyen mengumumkan resepi dalam video.",
                         "Resepi Dalam Video",
                         ["main"],
-                        ["ayam"],
+                        [],
                     ),
                 }
             )
@@ -108,6 +108,7 @@ class IngestPipelineTests(unittest.TestCase):
             self.assertEqual(report.candidates[0].ingredients, ["beras", "sambal"])
             self.assertEqual(report.candidates[0].thumbnailUrl, "https://media.test/instagram/NEW1.jpg")
             self.assertEqual(report.candidates[1].title, "Resepi Dalam Video")
+            self.assertEqual(report.candidates[1].ingredients, [])
             self.assertEqual(report.candidates[1].createdAt, "2026-01-02T00:00:00Z")
             self.assertEqual(report.candidates[1].thumbnailUrl, "https://media.test/instagram/VID1.jpg")
             self.assertEqual([item.shortcode for item in report.rejected], ["PROMO1"])
@@ -951,6 +952,7 @@ class IngestPipelineTests(unittest.TestCase):
             )
             self.assertEqual(report.candidates[0].createdAt, "2026-01-15T09:30:00Z")
             self.assertEqual(report.candidates[1].title, "Rendang Ayam Cepat")
+            self.assertEqual(report.candidates[1].ingredients, [])
             self.assertEqual(
                 report.candidates[1].thumbnailUrl,
                 "https://media.test/instagram/SAMPLE003.jpg",

@@ -89,6 +89,26 @@ compatible chat completions endpoint:
 }
 ```
 
+Triage criteria:
+
+- `is_recipe` is true when the post is about a dish or recipe: the dish/recipe
+  is presented, named, teased, or announced as a recipe or recipe video, or the
+  caption shares ingredients or cooking steps. The caption does **not** need to
+  contain full ingredients or steps (for example when the recipe is in the
+  video). For accepted recipes, `title` is the concise dish/recipe title derived
+  from the caption (using the dish name when given, or a concise title from the
+  recipe/recipe-video announcement when no dish name is given),
+  `meal_categories` uses allowed ids only when identifiable, `ingredients` are
+  taken from the caption when present (empty array otherwise), and `confidence`
+  reflects confidence that the post is a recipe (low for non-recipes/uncertain
+  cases).
+- Non-recipe content stays rejected: product promotions/ads/giveaways/Shopee
+  links, event/class announcements, store/restaurant operations, personal
+  updates/vlogs/greetings, jokes/reflections, travel recaps, and other
+  non-recipe posts. These exclusions take priority even if the post mentions a
+  dish or ingredient (e.g. a cooking-class ad or restaurant promo naming a
+  dish).
+
 Validation/repair rules:
 
 - The full caption is sent to the AI prompt without truncation (all caption

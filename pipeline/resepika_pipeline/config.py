@@ -5,6 +5,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
+from urllib.parse import urlsplit
 
 from .models import normalize_model_id
 
@@ -25,6 +26,51 @@ MAX_VIDEO_FRAME_COUNT = 8
 
 class ConfigError(RuntimeError):
     """Raised when required configuration is missing or invalid."""
+
+
+def normalize_public_media_url(value: str) -> str:
+    """Normalize PUBLIC_MEDIA_URL to an absolute https base URL without a trailing slash.
+
+    A bare host (e.g. ``storage.resepika.com``) defaults to https://. Explicit
+    non-https schemes, credentials, query strings and fragments are rejected so
+    uploaded media URLs are always absolute and safe to concatenate.
+    """
+    raw = (value or "").strip()
+    if not raw:
+        raise ConfigError("PUBLIC_MEDIA_URL must not be empty")
+    if any(char.isspace() for char in raw):
+        raise ConfigError(
+            f"PUBLIC_MEDIA_URL must not contain whitespace, got {value!r}"
+        )
+    if raw.startswith("//"):
+        raw = f"https:{raw}"
+    elif "://" not in raw:
+        raw = f"https://{raw}"
+
+    try:
+        parsed = urlsplit(raw)
+        hostname = parsed.hostname
+    except ValueError as exc:
+        raise ConfigError(f"PUBLIC_MEDIA_URL is not a valid URL: {value!r}") from exc
+
+    if parsed.scheme.lower() != "https":
+        raise ConfigError(
+            "PUBLIC_MEDIA_URL must be an https:// URL or a bare host, "
+            f"got {value!r}"
+        )
+    if not hostname:
+        raise ConfigError(
+            f"PUBLIC_MEDIA_URL must include a host, got {value!r}"
+        )
+    if parsed.username is not None or parsed.password is not None:
+        raise ConfigError(
+            f"PUBLIC_MEDIA_URL must not include credentials, got {value!r}"
+        )
+    if parsed.query or parsed.fragment:
+        raise ConfigError(
+            f"PUBLIC_MEDIA_URL must not include a query or fragment, got {value!r}"
+        )
+    return f"https://{parsed.netloc}{parsed.path.rstrip('/')}"
 
 
 def _clean(env: Mapping[str, str], name: str, default: str | None = None) -> str | None:
@@ -179,10 +225,10 @@ class Settings:
             media_region=_clean(env, "R2_REGION")
             or _clean(env, "S3_REGION")
             or "auto",
-            public_media_url=_clean(
-                env, "PUBLIC_MEDIA_URL", DEFAULT_PUBLIC_MEDIA_URL
-            )
-            or DEFAULT_PUBLIC_MEDIA_URL,
+            public_media_url=normalize_public_media_url(
+                _clean(env, "PUBLIC_MEDIA_URL", DEFAULT_PUBLIC_MEDIA_URL)
+                or DEFAULT_PUBLIC_MEDIA_URL
+            ),
             thumbnail_max_size=_int(env, "THUMBNAIL_MAX_SIZE", 1080),
             thumbnail_jpeg_quality=_int(env, "THUMBNAIL_JPEG_QUALITY", 82),
             video_frame_count=_int(

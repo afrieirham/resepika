@@ -118,7 +118,10 @@ incus exec resepika -- chmod 600 /root/resepika/config/pipeline.env
 - **R2/S3**: `R2_ENDPOINT_URL`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`,
   `R2_BUCKET`, `R2_REGION`, `PUBLIC_MEDIA_URL` (plus `S3_*` aliases). Make the
   bucket publicly readable on `PUBLIC_MEDIA_URL`; thumbnails are uploaded to
-  the deterministic key `instagram/<shortcode>.jpg`.
+  the deterministic key `instagram/<shortcode>.jpg`. `PUBLIC_MEDIA_URL` must be
+  an `https://` URL (a bare host defaults to `https://`; trailing slashes are
+  stripped; non-https schemes fail fast) so candidate thumbnail URLs are always
+  absolute.
 - **Video-frame triage**: `VIDEO_FRAME_COUNT=6` (max 8), `VIDEO_FRAME_MAX_WIDTH=768`
   (px), `VIDEO_MAX_BYTES=157286400` (150 MiB cap on temporary video download),
   `VIDEO_DOWNLOAD_TIMEOUT_SECONDS=30` (socket timeout plus wall-clock deadline

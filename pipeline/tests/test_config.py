@@ -3,7 +3,11 @@ import unittest
 from pathlib import Path
 
 from _support import REPO_ROOT
-from resepika_pipeline.config import ConfigError, Settings
+from resepika_pipeline.config import (
+    ConfigError,
+    Settings,
+    normalize_public_media_url,
+)
 
 
 class ConfigTests(unittest.TestCase):
@@ -85,7 +89,7 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(settings.media_access_key_id, "access")
             self.assertEqual(settings.media_secret_access_key, "secret")
             self.assertEqual(settings.media_bucket, "bucket")
-            self.assertEqual(settings.public_media_url, "https://cdn.example/")
+            self.assertEqual(settings.public_media_url, "https://cdn.example")
             self.assertEqual(settings.thumbnail_max_size, 800)
             self.assertEqual(settings.thumbnail_jpeg_quality, 75)
             self.assertEqual(settings.github_token, "ghp_test")
@@ -100,6 +104,53 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(settings.video_download_timeout_seconds, 12.5)
             self.assertEqual(settings.video_ffmpeg_timeout_seconds, 8.0)
             settings.require_live_config()
+
+    def test_public_media_url_is_normalized(self):
+        cases = [
+            ("storage.resepika.com", "https://storage.resepika.com"),
+            ("storage.resepika.com/", "https://storage.resepika.com"),
+            ("https://storage.resepika.com", "https://storage.resepika.com"),
+            ("https://storage.resepika.com/", "https://storage.resepika.com"),
+            ("https://cdn.example/media/", "https://cdn.example/media"),
+            ("  storage.resepika.com/media///  ", "https://storage.resepika.com/media"),
+            ("//storage.resepika.com/", "https://storage.resepika.com"),
+        ]
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(normalize_public_media_url(raw), expected)
+                with tempfile.TemporaryDirectory() as tmp:
+                    settings = Settings.from_env(
+                        env={"PUBLIC_MEDIA_URL": raw}, repo_root=Path(tmp)
+                    )
+                    self.assertEqual(settings.public_media_url, expected)
+
+        invalid = [
+            "",
+            "   ",
+            "http://storage.resepika.com",
+            "ftp://storage.resepika.com",
+            "https://",
+            "https://user:pass@storage.resepika.com",
+            "https://storage.resepika.com/?token=1",
+            "https://storage.resepika.com/#frag",
+            "storage.resepika.com/a b",
+        ]
+        for raw in invalid:
+            with self.subTest(invalid=raw):
+                with self.assertRaises(ConfigError):
+                    normalize_public_media_url(raw)
+        for raw in (
+            "http://storage.resepika.com",
+            "ftp://storage.resepika.com",
+            "https://",
+            "https://storage.resepika.com/?token=1",
+        ):
+            with self.subTest(env_invalid=raw):
+                with tempfile.TemporaryDirectory() as tmp:
+                    with self.assertRaises(ConfigError):
+                        Settings.from_env(
+                            env={"PUBLIC_MEDIA_URL": raw}, repo_root=Path(tmp)
+                        )
 
     def test_legacy_opencode_go_model_prefix_is_stripped_in_settings(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -373,6 +373,31 @@ class DownloadVideoTests(unittest.TestCase):
                     )
             self.assertFalse(destination.exists())
 
+    def test_404_warning_redacts_url_query_tokens(self):
+        error = urllib.error.HTTPError(
+            "https://cdn.test/clip.mp4?token=SECRET",
+            404,
+            "nope",
+            {},
+            io.BytesIO(b"err"),
+        )
+        logger = null_logger("tests.video_frames.redact")
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertLogs(logger, level="WARNING") as logs:
+                with self.assertRaises(VideoFramesUnavailableError):
+                    download_video(
+                        "https://cdn.test/clip.mp4?token=SECRET",
+                        Path(tmp) / "v.mp4",
+                        max_bytes=100,
+                        timeout_seconds=5,
+                        opener=lambda request, timeout: (_ for _ in ()).throw(error),
+                        logger=logger,
+                    )
+        joined = "\n".join(logs.output)
+        self.assertIn("https://cdn.test/clip.mp4", joined)
+        self.assertNotIn("SECRET", joined)
+        self.assertNotIn("token=", joined)
+
     def test_http_404_is_unavailable_but_5xx_and_network_errors_are_transient(self):
         for code, expected in (
             (404, VideoFramesUnavailableError),
@@ -505,6 +530,40 @@ class VideoFrameExtractorTests(unittest.TestCase):
             video.write_bytes(b"local-video")
             frames = extractor.extract(video_path=video)
         self.assertEqual(frames, [JPEG_A, JPEG_B])
+
+    def test_constructor_validates_timeouts_and_local_video_size_cap(self):
+        for bad_timeout in (0, -1, float("inf"), float("nan")):
+            with self.subTest(timeout=bad_timeout):
+                with self.assertRaises(ValueError):
+                    VideoFrameExtractor(
+                        frame_count=2,
+                        max_width=640,
+                        max_video_bytes=1024,
+                        download_timeout_seconds=bad_timeout,
+                        ffmpeg_timeout_seconds=5,
+                    )
+                with self.assertRaises(ValueError):
+                    VideoFrameExtractor(
+                        frame_count=2,
+                        max_width=640,
+                        max_video_bytes=1024,
+                        download_timeout_seconds=5,
+                        ffmpeg_timeout_seconds=bad_timeout,
+                    )
+        extractor = VideoFrameExtractor(
+            frame_count=2,
+            max_width=640,
+            max_video_bytes=10,
+            download_timeout_seconds=5,
+            ffmpeg_timeout_seconds=5,
+            logger=null_logger(),
+            runner=RecordingRunner([]),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / "too-big.mp4"
+            video.write_bytes(b"0123456789X")
+            with self.assertRaises(VideoFramesUnavailableError):
+                extractor.extract(video_path=video)
 
     def test_missing_local_video_or_source_is_unavailable(self):
         extractor = VideoFrameExtractor(

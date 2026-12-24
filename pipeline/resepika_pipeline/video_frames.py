@@ -10,7 +10,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Protocol
 
 from .config import MAX_VIDEO_FRAME_COUNT
 from .http_utils import BROWSER_USER_AGENT, iter_bounded
@@ -48,6 +48,15 @@ class VideoFramesTransientError(VideoFramesError):
 
 class _ToolMissingError(VideoFramesUnavailableError):
     """ffmpeg/ffprobe binary is not available on PATH."""
+
+
+class FrameExtractor(Protocol):
+    def extract(
+        self,
+        *,
+        video_url: str | None = None,
+        video_path: str | Path | None = None,
+    ) -> list[bytes]: ...
 
 
 def frame_timestamps(duration_seconds: float, frame_count: int) -> list[float]:
@@ -277,6 +286,14 @@ def extract_frames_from_file(
     return frames
 
 
+def _redact_url(url: str) -> str:
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError:
+        return "<invalid-url>"
+    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
+
+
 def download_video(
     url: str,
     destination: Path,
@@ -345,8 +362,7 @@ def download_video(
                     ):
                         if time.monotonic() > deadline:
                             raise VideoFramesTransientError(
-                                f"video download exceeded timeout of "
-                                f"{timeout_seconds:g}s"
+                                f"exceeded timeout of {timeout_seconds:g}s"
                             )
                         total += len(chunk)
                         handle.write(chunk)
@@ -360,26 +376,24 @@ def download_video(
     except urllib.error.HTTPError as exc:
         destination.unlink(missing_ok=True)
         if exc.code in {404, 410}:
-            log.warning("Video unavailable at %s (HTTP %s)", url, exc.code)
+            log.warning("Video unavailable at %s (HTTP %s)", _redact_url(url), exc.code)
             raise VideoFramesUnavailableError(
                 f"video download returned HTTP {exc.code}"
             ) from exc
-        raise VideoFramesTransientError(
-            f"video download failed with HTTP {exc.code}"
+        raise VideoFramesTransientError(f"HTTP {exc.code}") from exc
+    except ValueError as exc:
+        destination.unlink(missing_ok=True)
+        raise VideoFramesUnavailableError(
+            f"invalid video response: {exc}"
         ) from exc
     except (
         urllib.error.URLError,
         http.client.HTTPException,
         TimeoutError,
         OSError,
-        ValueError,
     ) as exc:
         destination.unlink(missing_ok=True)
-        if isinstance(exc, ValueError):
-            raise VideoFramesUnavailableError(
-                f"invalid video response: {exc}"
-            ) from exc
-        raise VideoFramesTransientError(f"video download failed: {exc}") from exc
+        raise VideoFramesTransientError(str(exc)) from exc
 
 
 class VideoFrameExtractor:
@@ -408,6 +422,12 @@ class VideoFrameExtractor:
             raise ValueError("max_width must be >= 1")
         if max_video_bytes < 1:
             raise ValueError("max_video_bytes must be >= 1")
+        for name, value in (
+            ("download_timeout_seconds", download_timeout_seconds),
+            ("ffmpeg_timeout_seconds", ffmpeg_timeout_seconds),
+        ):
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be a finite number > 0")
         self.frame_count = frame_count
         self.max_width = max_width
         self.max_video_bytes = max_video_bytes
@@ -429,6 +449,16 @@ class VideoFrameExtractor:
             if not path.is_file():
                 raise VideoFramesUnavailableError(
                     f"video file not found: {path}"
+                )
+            try:
+                size = path.stat().st_size
+            except OSError as exc:
+                raise VideoFramesUnavailableError(
+                    f"unable to stat video file {path}: {exc}"
+                ) from exc
+            if size > self.max_video_bytes:
+                raise VideoFramesUnavailableError(
+                    f"video file size {size} exceeds cap {self.max_video_bytes} bytes"
                 )
             return extract_frames_from_file(
                 path,

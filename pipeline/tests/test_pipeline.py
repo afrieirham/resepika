@@ -1366,6 +1366,43 @@ class VideoFrameTriageTests(unittest.TestCase):
                 any("dropped 3" in line for line in logs.output), logs.output
             )
 
+    def test_unexpected_extractor_error_is_per_post_transient(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, _ = make_repo_settings(Path(tmp), [make_recipe("OLD1")])
+            state_store = StateStore(settings.state_dir)
+            new_cursor = {
+                "boundary_shortcode": "VIDBOOM",
+                "boundary_date_utc": "2026-01-02T00:00:00Z",
+                "frontier_shortcodes": ["VIDBOOM"],
+                "pinned_shortcodes": [],
+            }
+            post = RawPost(
+                "VIDBOOM",
+                self.CAPTION,
+                is_video=True,
+                image_bytes=b"video-cover",
+                video_url="https://cdn.test/boom.mp4",
+            )
+            ai = FakeAI({})
+            report = run_ingest(
+                settings,
+                source=FakeSource([post], scan_cursor=new_cursor),
+                ai=ai,
+                media=FakeMedia(),
+                publisher=FakePublisher(),
+                state_store=state_store,
+                frame_extractor=FakeFrameExtractor(error=RuntimeError("boom")),
+                now=NOW,
+                logger=null_logger(),
+            )
+            self.assertEqual(ai.calls, [])
+            self.assertEqual(len(report.errors), 1)
+            self.assertEqual(len(report.transient_errors), 1)
+            self.assertIn("video frame extraction failed", report.errors[0])
+            state = state_store.load()
+            self.assertNotIn("VIDBOOM", state.decisions)
+            self.assertNotIn("boundary_shortcode", state.ingest_cursor)
+
     def test_fixture_video_path_is_extracted_offline_and_sent_to_ai(self):
         with tempfile.TemporaryDirectory() as tmp:
             settings, _ = make_repo_settings(Path(tmp), [make_recipe("OLD1")])

@@ -56,6 +56,7 @@ from .storage import (
 from .video_frames import (
     JPEG_MAGIC,
     MAX_FRAME_BYTES,
+    FrameExtractor,
     VideoFrameExtractor,
     VideoFramesTransientError,
     VideoFramesUnavailableError,
@@ -340,7 +341,7 @@ def _collect_video_frames(
     post: RawPost,
     shortcode: str,
     settings: Settings,
-    frame_extractor: Any,
+    frame_extractor: FrameExtractor,
     logger: logging.Logger,
 ) -> tuple[list[bytes], str | None]:
     """Return ``(images, transient_error)`` for a video post.
@@ -373,6 +374,8 @@ def _collect_video_frames(
             exc,
         )
         return [], None
+    except Exception as exc:
+        return [], f"{shortcode}: video frame extraction failed: {exc}"
 
     max_frames = min(max(1, settings.video_frame_count), MAX_VIDEO_FRAME_COUNT)
     images: list[bytes] = []
@@ -413,7 +416,7 @@ def run_ingest(
     media: Any | None = None,
     publisher: ReviewPublisher | None = None,
     state_store: StateStore | None = None,
-    frame_extractor: VideoFrameExtractor | None = None,
+    frame_extractor: FrameExtractor | None = None,
     now: datetime | None = None,
     logger: logging.Logger | None = None,
 ) -> IngestReport:
@@ -459,7 +462,7 @@ def _run_ingest_inner(
     media: Any | None = None,
     publisher: ReviewPublisher | None = None,
     state_store: StateStore | None = None,
-    frame_extractor: VideoFrameExtractor | None = None,
+    frame_extractor: FrameExtractor | None = None,
     now: datetime | None = None,
     logger: logging.Logger | None = None,
 ) -> IngestReport:

@@ -93,8 +93,9 @@ For video posts, the pipeline temporarily downloads the actual video into a
 temp directory (bounded HTTP stream with socket timeout and a wall-clock
 deadline checked between chunks; `VIDEO_MAX_BYTES` default 150 MiB,
 `VIDEO_DOWNLOAD_TIMEOUT_SECONDS` default 30, so slow-trickle streams abort at
-worst one socket read timeout past the deadline) and extracts up to `VIDEO_FRAME_COUNT` (default 6, capped at 8) evenly spaced
-JPEG frames from 10% to 90% of the duration with `ffprobe` + `ffmpeg`
+worst one socket read timeout past the deadline) and extracts up to
+`VIDEO_FRAME_COUNT` (default 6, max 8) evenly spaced JPEG frames from 10% to 90%
+of the duration with `ffprobe` + `ffmpeg`
 (`VIDEO_FRAME_MAX_WIDTH` default 768px, ~80 JPEG quality, fewer frames for very
 short clips, each frame capped at 2 MiB, total extraction budget
 `VIDEO_FFMPEG_TIMEOUT_SECONDS` default 30s). The OpenAI-compatible user message
@@ -106,9 +107,13 @@ pipeline before calling AI.
 Missing/short/unreadable videos or absent `ffmpeg` log a warning and fall back
 to caption-only triage. Transient video download failures (network errors,
 HTTP 429/5xx/403, timeouts) are treated as transient pipeline errors: the post
-is not rejected or cached and the ingest cursor is held for retry. Image posts
-stay caption-only. Fixtures can provide a local `video_path` for offline frame
-extraction; fixture `video_url` values are ignored so dry-run stays offline.
+is not rejected or cached and the ingest cursor is held for retry. If a specific
+video is permanently too slow or too large for the configured limits, ingestion
+stalls on that transient failure until `VIDEO_DOWNLOAD_TIMEOUT_SECONDS`/
+`VIDEO_MAX_BYTES` are raised or the post is handled manually in state. Image
+posts stay caption-only. Fixtures can provide a local `video_path` for offline
+frame extraction; fixture `video_url` values are ignored so dry-run stays
+offline.
 
 Triage criteria:
 

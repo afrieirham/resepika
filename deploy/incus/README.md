@@ -127,7 +127,10 @@ incus exec resepika -- chmod 600 /root/resepika/config/pipeline.env
   for `ffprobe` + all extracted frames for one video).
   Downloaded videos and extracted frames live only in a temporary directory and
   are deleted immediately; they are never uploaded to R2 or committed to the
-  repo. Frames are scaled JPEGs (~80 quality) capped at 2 MiB each.
+  repo. Frames are scaled JPEGs (~80 quality) capped at 2 MiB each. If a
+  specific video is permanently too slow or too large for these limits, the
+  transient failure holds the ingest cursor until you raise the env limit (or
+  handle that post in `state.json`).
 - **GitHub**: `GITHUB_TOKEN` (fine-grained token with **Contents: Read and
   write** and **Pull requests: Read and write**), `GITHUB_REPOSITORY`
   (`owner/repo`), `GITHUB_BASE_BRANCH=main`, `GITHUB_REVIEW_BRANCH_PREFIX=pipeline`.
@@ -234,11 +237,12 @@ and run `systemctl daemon-reload` if the symlinked unit files changed.
 > The first live run with no cursor scans the full feed history and may take
 > longer than a normal incremental run; the unit currently has
 > `TimeoutStartSec=900`. Each video post can add up to roughly
-> `VIDEO_DOWNLOAD_TIMEOUT_SECONDS + VIDEO_FFMPEG_TIMEOUT_SECONDS` (~60s with
-> defaults) before AI triage, so a modest video backfill can exceed 900s. For a
-> large initial backlog, raise `TimeoutStartSec` in the service unit or run the
-> first backfill manually with a suitable `IG_MAX_POSTS`/`--max-posts` limit,
-> then unset/raise the cap for a complete scan.
+> `VIDEO_DOWNLOAD_TIMEOUT_SECONDS + VIDEO_FFMPEG_TIMEOUT_SECONDS` (~60s typical,
+> ~90s worst-case including one socket read timeout) before AI triage, so a
+> modest video backfill can exceed 900s. For a large initial backlog, raise
+> `TimeoutStartSec` in the service unit or run the first backfill manually with
+> a suitable `IG_MAX_POSTS`/`--max-posts` limit, then unset/raise the cap for a
+> complete scan.
 
 ## 7. Review PR workflow (publication gate)
 
@@ -248,9 +252,10 @@ and run `systemctl daemon-reload` if the symlinked unit files changed.
    their cover/still image for the card thumbnail, and their actual video
    (`post.video_url`) is temporarily downloaded via a bounded HTTP stream (size
    cap `VIDEO_MAX_BYTES`, wall-clock deadline `VIDEO_DOWNLOAD_TIMEOUT_SECONDS`),
-   sampled with `ffmpeg` into up to 6 evenly
-   spaced JPEG frames (10%–90% of duration, fewer for very short clips, max 768px
-   wide, ~80 quality), sent with the caption to multimodal AI triage, and deleted
+   sampled with `ffmpeg` into up to `VIDEO_FRAME_COUNT` (default 6) evenly spaced
+   JPEG frames (10%–90% of duration, fewer for very short clips, max
+   `VIDEO_FRAME_MAX_WIDTH` (default 768px) wide, ~80 quality), sent with the
+   caption to multimodal AI triage, and deleted
    immediately afterward (Instaloader keeps `download_videos=False`; videos are
    never persisted in R2 or the repo). Missing/short/unreadable videos log a
    warning and fall back to caption-only triage; transient video download errors

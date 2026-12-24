@@ -1,3 +1,4 @@
+import json
 import sys
 import tempfile
 import types
@@ -28,6 +29,7 @@ class FakePost:
         date_utc=None,
         url=None,
         node=None,
+        video_url=None,
     ):
         self.shortcode = shortcode
         self.caption = caption
@@ -35,6 +37,7 @@ class FakePost:
         self.date_utc = date_utc
         self.url = url
         self._node = node or {}
+        self.video_url = video_url
 
 
 class FakeProfile:
@@ -653,6 +656,7 @@ class InstaloaderSourceTests(unittest.TestCase):
                 "Video resepi satu",
                 is_video=True,
                 url="https://cdn.test/cover.jpg",
+                video_url="https://cdn.test/reel1.mp4",
             ),
             FakePost(
                 "VID2",
@@ -660,6 +664,7 @@ class InstaloaderSourceTests(unittest.TestCase):
                 is_video=True,
                 url="https://cdn.test/video.mp4",
                 node={"display_url": "https://cdn.test/fallback.webp"},
+                video_url="https://cdn.test/reel2.mp4",
             ),
             FakePost(
                 "VID3",
@@ -689,7 +694,60 @@ class InstaloaderSourceTests(unittest.TestCase):
         self.assertEqual(raw_posts[0].image_url, "https://cdn.test/cover.jpg")
         self.assertEqual(raw_posts[1].image_url, "https://cdn.test/fallback.webp")
         self.assertIsNone(raw_posts[2].image_url)
+        self.assertEqual(raw_posts[0].video_url, "https://cdn.test/reel1.mp4")
+        self.assertEqual(raw_posts[1].video_url, "https://cdn.test/reel2.mp4")
+        self.assertIsNone(raw_posts[2].video_url)
         self.assertIsNone(source.fetch_image(raw_posts[2]))
+
+    def test_video_url_extraction_is_defensive_for_broken_properties(self):
+        posts = [
+            FakePost(
+                "GOODV",
+                "Video",
+                is_video=True,
+                url="https://cdn.test/cover.jpg",
+                video_url="  https://cdn.test/reel.mp4  ",
+            ),
+            FakePost(
+                "NONEV",
+                "Video",
+                is_video=True,
+                url="https://cdn.test/cover.jpg",
+                video_url=None,
+            ),
+            FakePost(
+                "IMG1",
+                "Gambar",
+                is_video=False,
+                url="https://cdn.test/1.jpg",
+                video_url="https://cdn.test/not-a-video-post.mp4",
+            ),
+        ]
+        # Broken video_url property must not abort the feed.
+        class BrokenVideoPost:
+            shortcode = "BROKENV"
+            caption = "Video"
+            is_video = True
+            date_utc = None
+            url = "https://cdn.test/cover.jpg"
+            _node = {}
+
+            @property
+            def video_url(self):
+                raise KeyError("video_url")
+
+        posts.append(BrokenVideoPost())
+        source, fake_module = self._source_for_posts(posts, max_posts=10)
+        with mock.patch.dict(sys.modules, {"instaloader": fake_module}):
+            raw_posts = list(source.iter_posts())
+        self.assertEqual(
+            [post.shortcode for post in raw_posts],
+            ["GOODV", "NONEV", "IMG1", "BROKENV"],
+        )
+        self.assertEqual(raw_posts[0].video_url, "https://cdn.test/reel.mp4")
+        self.assertIsNone(raw_posts[1].video_url)
+        self.assertIsNone(raw_posts[2].video_url)
+        self.assertIsNone(raw_posts[3].video_url)
 
     def test_create_loader_loads_session_file_and_disables_downloads(self):
         instances = []
@@ -770,6 +828,38 @@ class InstaloaderSourceTests(unittest.TestCase):
         video_cover = source.fetch_image(posts[2])
         self.assertTrue(video_cover and video_cover.startswith(b"\xff\xd8"))
         self.assertIsNone(posts[3].ai_result)
+
+    def test_fixture_source_reads_optional_video_path_and_ignores_video_url(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / "posts.json"
+            (Path(tmp) / "clip.mp4").write_bytes(b"fake-video")
+            fixture.write_text(
+                json.dumps(
+                    [
+                        {
+                            "shortcode": "FVID1",
+                            "caption": "Video fixture",
+                            "is_video": True,
+                            "video_path": "clip.mp4",
+                            "video_url": "https://cdn.test/never-fetched-in-offline.json",
+                        },
+                        {
+                            "shortcode": "FURL1",
+                            "caption": "URL only",
+                            "is_video": True,
+                            "video_url": "https://cdn.test/never-fetched.mp4",
+                        },
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            posts = list(FixtureSource(fixture).iter_posts())
+            self.assertEqual(
+                posts[0].video_path, str((Path(tmp) / "clip.mp4").resolve())
+            )
+            self.assertIsNone(posts[0].video_url)
+            self.assertIsNone(posts[1].video_path)
+            self.assertIsNone(posts[1].video_url)
 
     def test_fixture_missing_image_fails_lazily_per_post(self):
         with tempfile.TemporaryDirectory() as tmp:

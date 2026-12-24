@@ -10,6 +10,7 @@ from resepika_pipeline.models import (
     DataValidationError,
     RECIPE_FIELDS,
     Recipe,
+    ai_cache_key,
     caption_hash,
     load_category_definitions,
     load_recipes,
@@ -208,6 +209,49 @@ class StateTests(unittest.TestCase):
     def test_caption_hash_is_stable_and_sensitive(self):
         self.assertEqual(caption_hash("  abc  "), caption_hash("abc"))
         self.assertNotEqual(caption_hash("abc"), caption_hash("abcd"))
+
+    def test_cache_key_distinguishes_caption_only_and_video_frames(self):
+        digest = caption_hash("Kapsyen video")
+        self.assertEqual(ai_cache_key("V1", digest), f"V1:{digest}")
+        self.assertEqual(
+            ai_cache_key("V1", digest, frames_used=True),
+            f"V1:{digest}:frames",
+        )
+        self.assertNotEqual(
+            ai_cache_key("V1", digest),
+            ai_cache_key("V1", digest, frames_used=True),
+        )
+
+    def test_ai_cache_keeps_caption_only_and_vision_entries_separate(self):
+        state = PipelineState()
+        state.put_ai(
+            "V1",
+            "Kapsyen video",
+            {"is_recipe": True, "title": "Caption Only"},
+            now="2026-01-01T00:00:00Z",
+        )
+        state.put_ai(
+            "V1",
+            "Kapsyen video",
+            {"is_recipe": True, "title": "With Frames"},
+            now="2026-01-01T00:00:01Z",
+            frames_used=True,
+        )
+        self.assertEqual(
+            state.get_ai("V1", "Kapsyen video")["title"], "Caption Only"
+        )
+        self.assertEqual(
+            state.get_ai("V1", "Kapsyen video", frames_used=True)["title"],
+            "With Frames",
+        )
+        self.assertIsNone(
+            state.get_ai("V1", "Kapsyen berubah", frames_used=True)
+        )
+        digest = caption_hash("Kapsyen video")
+        self.assertIn(f"V1:{digest}", state.ai_cache)
+        self.assertIn(f"V1:{digest}:frames", state.ai_cache)
+        self.assertTrue(state.ai_cache[f"V1:{digest}:frames"]["framesUsed"])
+        self.assertFalse(state.ai_cache[f"V1:{digest}"]["framesUsed"])
 
     def test_corrupt_or_invalid_state_fails_fast_and_preserves_file(self):
         with tempfile.TemporaryDirectory() as tmp:

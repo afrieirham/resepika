@@ -238,9 +238,17 @@ class PipelineState:
         self.decisions[shortcode] = updated
 
     # ---- AI cache ---------------------------------------------------------
-    def get_ai(self, shortcode: str, caption: str) -> dict[str, Any] | None:
+    def get_ai(
+        self,
+        shortcode: str,
+        caption: str,
+        *,
+        frames_used: bool = False,
+    ) -> dict[str, Any] | None:
         digest = caption_hash(caption)
-        entry = self.ai_cache.get(ai_cache_key(shortcode, digest))
+        entry = self.ai_cache.get(
+            ai_cache_key(shortcode, digest, frames_used=frames_used)
+        )
         if not isinstance(entry, dict):
             return None
         result = entry.get("result")
@@ -253,13 +261,15 @@ class PipelineState:
         result: dict[str, Any],
         *,
         now: str | None = None,
+        frames_used: bool = False,
     ) -> None:
         digest = caption_hash(caption)
-        self.ai_cache[ai_cache_key(shortcode, digest)] = {
+        self.ai_cache[ai_cache_key(shortcode, digest, frames_used=frames_used)] = {
             "shortcode": shortcode,
             "captionHash": digest,
             "result": result,
             "updatedAt": normalize_timestamp(now),
+            "framesUsed": bool(frames_used),
         }
 
 

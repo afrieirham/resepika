@@ -89,19 +89,40 @@ compatible chat completions endpoint:
 }
 ```
 
+For video posts, the pipeline temporarily downloads the actual video into a
+temp directory (bounded HTTP stream; `VIDEO_MAX_BYTES` default 150 MiB,
+`VIDEO_DOWNLOAD_TIMEOUT_SECONDS` default 30) and extracts up to
+`VIDEO_FRAME_COUNT` (default 6, capped at 8) evenly spaced JPEG frames from 10%
+to 90% of the duration with `ffprobe` + `ffmpeg` (`VIDEO_FRAME_MAX_WIDTH`
+default 768px, ~80 JPEG quality, fewer frames for very short clips, each frame
+capped at 2 MiB). The OpenAI-compatible user message becomes multimodal content:
+a text part with the full caption/shortcode/context plus `image_url` parts using
+`data:image/jpeg;base64,...` data URLs. Temp video/frame files are deleted
+immediately and videos are never uploaded to R2 or committed to the repo.
+Missing/short/unreadable videos or absent `ffmpeg` log a warning and fall back
+to caption-only triage. Transient video download failures (network errors,
+HTTP 429/5xx/403, timeouts) are treated as transient pipeline errors: the post
+is not rejected or cached and the ingest cursor is held for retry. Image posts
+stay caption-only. Fixtures can provide a local `video_path` for offline frame
+extraction; fixture `video_url` values are ignored so dry-run stays offline.
+
 Triage criteria:
 
 - `is_recipe` is true when the post is about a dish or recipe: the dish/recipe
   is presented, named, teased, or announced as a recipe or recipe video, or the
   caption shares ingredients or cooking steps. The caption does **not** need to
   contain full ingredients or steps (for example when the recipe is in the
-  video). For accepted recipes, `title` is the concise dish/recipe title derived
-  from the caption (using the dish name when given, or a concise title from the
+  video). When video frames are attached, the prompt tells the model to use both
+  the caption and the frames — recipe text/ingredients/steps often appear on
+  screen or in the video — while non-recipe exclusions still take priority even
+  if food appears in the frames. For accepted recipes, `title` is the concise
+  dish/recipe title derived from the caption and/or visible recipe evidence
+  (using the dish name when given, or a concise title from the
   recipe/recipe-video announcement when no dish name is given),
   `meal_categories` uses allowed ids only when identifiable, `ingredients` are
-  taken from the caption when present (empty array otherwise), and `confidence`
-  reflects confidence that the post is a recipe (low for non-recipes/uncertain
-  cases).
+  taken from the caption or visible frames when present (empty array otherwise),
+  and `confidence` reflects confidence that the post is a recipe (low for
+  non-recipes/uncertain cases).
 - Non-recipe content stays rejected: product promotions/ads/giveaways/Shopee
   links, event/class announcements, store/restaurant operations, personal
   updates/vlogs/greetings, jokes/reflections, travel recaps, and other
@@ -112,7 +133,9 @@ Triage criteria:
 Validation/repair rules:
 
 - The full caption is sent to the AI prompt without truncation (all caption
-  text is retained as the recipe signal).
+  text is retained as the recipe signal), with up to 8 capped video frames as
+  multimodal `image_url` data URLs for video posts (frame bytes are never sent
+  as text and structured JSON output/validation is unchanged).
 - Responses are extracted from plain JSON, fenced JSON or surrounding prose;
   trailing commas/smart quotes are repaired when possible; single-quoted
   dict-like output falls back to `ast.literal_eval`.
@@ -129,9 +152,11 @@ Validation/repair rules:
 - Posts are rejected if `is_recipe` is false or `confidence` is below
   `AI_MIN_RECIPE_CONFIDENCE` (default `0.5`).
 - Ingest includes both image and video posts. Video posts use their cover/still
-  image (Instaloader `Post.url` → `display_url`, with `.mp4`/non-image guards);
-  actual video files are never downloaded (`download_videos=False`,
-  `download_video_thumbnails=False`). A post with no usable cover image is
+  image for the card thumbnail (Instaloader `Post.url` → `display_url`, with
+  `.mp4`/non-image guards). Instaloader keeps `download_videos=False` and
+  `download_video_thumbnails=False`; the pipeline itself temporarily fetches
+  `Post.video_url` for frame extraction only (bounded temp download, deleted
+  immediately, never persisted in R2/repo). A post with no usable cover image is
   surfaced as a per-post error rather than proposing broken media.
 
 ## Pipeline state and review gate
@@ -151,9 +176,15 @@ container rootfs and backed up via Incus snapshots). `state.json`:
   `pr_opened` decisions against GitHub PR status and mark unmerged closed PRs
   as `closed` and merged PRs as `merged` (stopping further status polling);
   all terminal statuses keep posts from reappearing on later runs.
-- `ai_cache["<shortcode>:<sha256(caption)>"]` — cached normalized AI results.
-  Enrichment uses the same cache so unchanged captions do not re-call AI;
-  editing a caption changes the hash and allows re-analysis.
+- `ai_cache["<shortcode>:<sha256(caption)>"]` — cached normalized caption-only
+  AI results (images, caption-only video fallback, enrichment). Video-frame
+  vision results use `ai_cache["<shortcode>:<sha256(caption)>:frames"]` with
+  `framesUsed: true`, so a caption-only fallback and a vision result never
+  overwrite each other. Enrichment/ingest reuse the cache so unchanged captions
+  do not re-call AI; editing a caption changes the hash and allows re-analysis.
+  Video bytes are not hashed: shortcode + caption hash (+ `:frames` modality) is
+  stable for the same video, and cached vision results skip re-downloading the
+  video.
 - `ingest_cursor` — incremental feed watermark:
   `boundary_shortcode`/`boundary_date_utc` (newest chronological post at the
   last successful scan), `frontier_shortcodes` (top raw feed window for
@@ -166,7 +197,9 @@ container rootfs and backed up via Incus snapshots). `state.json`:
   frontier is gone), and a cursor for a different `profile` is ignored/reset.
   The cursor advances after a scan with no transient errors. Deterministic
   no-cover/video-URL/invalid-image failures are persisted as `rejected` so the
-  cursor can still advance in the same scan; transient fetch/AI/upload errors
+  cursor can still advance in the same scan; missing/short/unreadable video
+  frames fall back to caption-only triage (warning logged, cursor can advance);
+  transient video download errors and transient fetch/AI/upload errors
   (including missing Pillow runtime dependency) keep the cursor at the previous
   boundary so the next run retries them. First run with no cursor scans full
   feed history unless the explicit `IG_MAX_POSTS`/`--max-posts` cap is set

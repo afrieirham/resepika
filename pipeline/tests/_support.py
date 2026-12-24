@@ -116,12 +116,14 @@ class FakeAI:
         *,
         shortcode: str = "",
         existing_title: str | None = None,
+        images: list[bytes] | None = None,
     ) -> AiResult:
         self.calls.append(
             {
                 "caption": caption,
                 "shortcode": shortcode,
                 "existing_title": existing_title,
+                "images": list(images) if images else [],
             }
         )
         if shortcode not in self.results:
@@ -130,6 +132,28 @@ class FakeAI:
         if isinstance(result, Exception):
             raise result
         return result
+
+
+class FakeFrameExtractor:
+    def __init__(
+        self,
+        frames: list[bytes] | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        self.frames = list(frames or [])
+        self.error = error
+        self.calls: list[dict[str, Any]] = []
+
+    def extract(
+        self,
+        *,
+        video_url: str | None = None,
+        video_path: str | None = None,
+    ) -> list[bytes]:
+        self.calls.append({"video_url": video_url, "video_path": video_path})
+        if self.error is not None:
+            raise self.error
+        return list(self.frames)
 
 
 class FakeMedia:

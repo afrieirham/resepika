@@ -62,8 +62,13 @@ def caption_hash(caption: str) -> str:
     return hashlib.sha256((caption or "").strip().encode("utf-8")).hexdigest()
 
 
-def ai_cache_key(shortcode: str, caption_digest: str) -> str:
-    return f"{shortcode}:{caption_digest}"
+def ai_cache_key(
+    shortcode: str, caption_digest: str, *, frames_used: bool = False
+) -> str:
+    key = f"{shortcode}:{caption_digest}"
+    if frames_used:
+        return f"{key}:frames"
+    return key
 
 
 @dataclass

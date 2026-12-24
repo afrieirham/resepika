@@ -17,10 +17,15 @@ from resepika_pipeline.instaloader_source import RawPost
 from resepika_pipeline.pipeline import run_enrich_existing, run_ingest
 from resepika_pipeline.state import PipelineState, StateStore
 from resepika_pipeline.storage import ImageDependencyError
+from resepika_pipeline.video_frames import (
+    VideoFramesTransientError,
+    VideoFramesUnavailableError,
+)
 
 from _support import (
     SAMPLE_FIXTURE_PATH,
     FakeAI,
+    FakeFrameExtractor,
     FakeMedia,
     FakePublisher,
     FakeSource,
@@ -1051,6 +1056,312 @@ class IngestPipelineTests(unittest.TestCase):
             skipped = {(reason, shortcode) for reason, shortcode in report_second.skipped}
             self.assertIn(("state", "LOW1"), skipped)
             self.assertIn(("state", "REJ1"), skipped)
+
+
+class VideoFrameTriageTests(unittest.TestCase):
+    CAPTION = "Video resepi nasi lemak, resepi penuh dalam video!"
+    JPEG_FRAMES = [b"\xff\xd8\xffframe-one", b"\xff\xd8\xffframe-two"]
+
+    def test_video_frames_are_sent_to_ai_and_cached_separately_from_caption_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, _ = make_repo_settings(Path(tmp), [make_recipe("OLD1")])
+            state_store = StateStore(settings.state_dir)
+            post = RawPost(
+                "VID1",
+                self.CAPTION,
+                is_video=True,
+                image_bytes=b"video-cover",
+                video_url="https://cdn.test/video.mp4",
+            )
+            extractor = FakeFrameExtractor(frames=self.JPEG_FRAMES)
+            ai = FakeAI(
+                {
+                    "VID1": AiResult(
+                        True,
+                        0.9,
+                        "Bahan kelihatan dalam video.",
+                        "Nasi Lemak Video",
+                        ["main"],
+                        ["beras", "sambal"],
+                    )
+                }
+            )
+            report = run_ingest(
+                settings,
+                source=FakeSource([post]),
+                ai=ai,
+                media=FakeMedia(),
+                publisher=FakePublisher(),
+                state_store=state_store,
+                frame_extractor=extractor,
+                now=NOW,
+                logger=null_logger(),
+            )
+            self.assertEqual(report.errors, [])
+            self.assertEqual([recipe.id for recipe in report.candidates], ["VID1"])
+            self.assertEqual(
+                extractor.calls,
+                [{"video_url": "https://cdn.test/video.mp4", "video_path": None}],
+            )
+            self.assertEqual(ai.calls[0]["images"], self.JPEG_FRAMES)
+            state = state_store.load()
+            self.assertIsNotNone(state.get_ai("VID1", self.CAPTION, frames_used=True))
+            self.assertIsNone(state.get_ai("VID1", self.CAPTION))
+            cache_entry = next(iter(state.ai_cache.values()))
+            self.assertTrue(cache_entry["framesUsed"])
+
+            # Clearing decisions reuses the vision cache without re-downloading.
+            state_store.save(
+                PipelineState(ai_cache=state.ai_cache, seen={}, decisions={})
+            )
+            ai_cached = FakeAI({})
+            extractor_cached = FakeFrameExtractor(
+                error=AssertionError("cache hit must not download/extract")
+            )
+            report_cached = run_ingest(
+                settings,
+                source=FakeSource([post]),
+                ai=ai_cached,
+                media=FakeMedia(),
+                publisher=FakePublisher(),
+                state_store=state_store,
+                frame_extractor=extractor_cached,
+                now=NOW,
+                logger=null_logger(),
+            )
+            self.assertEqual(report_cached.errors, [])
+            self.assertEqual(ai_cached.calls, [])
+            self.assertEqual(extractor_cached.calls, [])
+            self.assertEqual(
+                [recipe.id for recipe in report_cached.candidates], ["VID1"]
+            )
+
+    def test_caption_only_cache_is_not_reused_when_video_frames_are_available(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, _ = make_repo_settings(Path(tmp), [make_recipe("OLD1")])
+            state_store = StateStore(settings.state_dir)
+            state = PipelineState()
+            state.put_ai(
+                "VID2",
+                self.CAPTION,
+                AiResult(
+                    True, 0.6, "Caption only", "Caption Only Title", [], []
+                ).to_dict(),
+                now="2026-01-01T00:00:00Z",
+                frames_used=False,
+            )
+            state_store.save(state)
+            post = RawPost(
+                "VID2",
+                self.CAPTION,
+                is_video=True,
+                image_bytes=b"video-cover",
+                video_url="https://cdn.test/video2.mp4",
+            )
+            ai = FakeAI(
+                {
+                    "VID2": AiResult(
+                        True,
+                        0.92,
+                        "Resepi dalam frame video.",
+                        "Nasi Lemak Frame",
+                        ["main"],
+                        ["beras"],
+                    )
+                }
+            )
+            report = run_ingest(
+                settings,
+                source=FakeSource([post]),
+                ai=ai,
+                media=FakeMedia(),
+                publisher=FakePublisher(),
+                state_store=state_store,
+                frame_extractor=FakeFrameExtractor(frames=self.JPEG_FRAMES),
+                now=NOW,
+                logger=null_logger(),
+            )
+            self.assertEqual(report.errors, [])
+            self.assertEqual(len(ai.calls), 1)
+            self.assertEqual(ai.calls[0]["images"], self.JPEG_FRAMES)
+            reloaded = state_store.load()
+            self.assertEqual(
+                reloaded.get_ai("VID2", self.CAPTION, frames_used=True)["title"],
+                "Nasi Lemak Frame",
+            )
+            self.assertEqual(
+                reloaded.get_ai("VID2", self.CAPTION)["title"],
+                "Caption Only Title",
+            )
+
+    def test_extraction_failure_falls_back_to_caption_only_and_cursor_advances(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, _ = make_repo_settings(Path(tmp), [make_recipe("OLD1")])
+            state_store = StateStore(settings.state_dir)
+            scan_cursor = {
+                "boundary_shortcode": "VIDBAD",
+                "boundary_date_utc": "2026-01-02T00:00:00Z",
+                "frontier_shortcodes": ["VIDBAD", "OLD1"],
+                "pinned_shortcodes": [],
+            }
+            post = RawPost(
+                "VIDBAD",
+                self.CAPTION,
+                is_video=True,
+                image_bytes=b"video-cover",
+                video_url="https://cdn.test/broken.mp4",
+            )
+            ai = FakeAI(
+                {
+                    "VIDBAD": AiResult(
+                        True, 0.8, "Kapsyen resepi.", "Nasi Lemak Caption", ["main"], []
+                    )
+                }
+            )
+            logger = null_logger("tests.pipeline.fallback")
+            with self.assertLogs(logger, level="WARNING") as logs:
+                report = run_ingest(
+                    settings,
+                    source=FakeSource([post], scan_cursor=scan_cursor),
+                    ai=ai,
+                    media=FakeMedia(),
+                    publisher=FakePublisher(),
+                    state_store=state_store,
+                    frame_extractor=FakeFrameExtractor(
+                        error=VideoFramesUnavailableError("video unreadable")
+                    ),
+                    now=NOW,
+                    logger=logger,
+                )
+            self.assertEqual(report.errors, [])
+            self.assertEqual(report.transient_errors, [])
+            self.assertEqual([recipe.id for recipe in report.candidates], ["VIDBAD"])
+            self.assertEqual(ai.calls[0]["images"], [])
+            self.assertTrue(
+                any("caption-only" in line.lower() for line in logs.output)
+            )
+            state = state_store.load()
+            self.assertIsNotNone(state.get_ai("VIDBAD", self.CAPTION))
+            self.assertIsNone(state.get_ai("VIDBAD", self.CAPTION, frames_used=True))
+            self.assertEqual(state.ingest_cursor["boundary_shortcode"], "VIDBAD")
+
+    def test_transient_video_download_error_holds_cursor_for_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, _ = make_repo_settings(Path(tmp), [make_recipe("OLD1")])
+            state_store = StateStore(settings.state_dir)
+            new_cursor = {
+                "boundary_shortcode": "VIDTRANS",
+                "boundary_date_utc": "2026-01-02T00:00:00Z",
+                "frontier_shortcodes": ["VIDTRANS", "OLD1"],
+                "pinned_shortcodes": [],
+            }
+            post = RawPost(
+                "VIDTRANS",
+                self.CAPTION,
+                is_video=True,
+                image_bytes=b"video-cover",
+                video_url="https://cdn.test/flaky.mp4",
+            )
+            ai_fail = FakeAI({})
+            report_fail = run_ingest(
+                settings,
+                source=FakeSource([post], scan_cursor=new_cursor),
+                ai=ai_fail,
+                media=FakeMedia(),
+                publisher=FakePublisher(),
+                state_store=state_store,
+                frame_extractor=FakeFrameExtractor(
+                    error=VideoFramesTransientError("HTTP 503")
+                ),
+                now=NOW,
+                logger=null_logger(),
+            )
+            self.assertEqual(ai_fail.calls, [])
+            self.assertEqual(len(report_fail.errors), 1)
+            self.assertEqual(len(report_fail.transient_errors), 1)
+            self.assertIn("VIDTRANS", report_fail.errors[0])
+            state_after_fail = state_store.load()
+            self.assertNotIn("VIDTRANS", state_after_fail.decisions)
+            self.assertNotIn("boundary_shortcode", state_after_fail.ingest_cursor)
+            self.assertIsNone(state_after_fail.get_ai("VIDTRANS", self.CAPTION))
+
+            ai_retry = FakeAI(
+                {
+                    "VIDTRANS": AiResult(
+                        True, 0.9, "Berjaya selepas retry.", "Nasi Lemak Retry", ["main"], []
+                    )
+                }
+            )
+            extractor_retry = FakeFrameExtractor(frames=self.JPEG_FRAMES)
+            report_retry = run_ingest(
+                settings,
+                source=FakeSource([post], scan_cursor=new_cursor),
+                ai=ai_retry,
+                media=FakeMedia(),
+                publisher=FakePublisher(),
+                state_store=state_store,
+                frame_extractor=extractor_retry,
+                now=NOW,
+                logger=null_logger(),
+            )
+            self.assertEqual(report_retry.errors, [])
+            self.assertEqual(
+                [recipe.id for recipe in report_retry.candidates], ["VIDTRANS"]
+            )
+            self.assertEqual(ai_retry.calls[0]["images"], self.JPEG_FRAMES)
+            self.assertEqual(
+                state_store.load().ingest_cursor["boundary_shortcode"], "VIDTRANS"
+            )
+
+    def test_fixture_video_path_is_extracted_offline_and_sent_to_ai(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, _ = make_repo_settings(Path(tmp), [make_recipe("OLD1")])
+            clip = Path(tmp) / "clip.mp4"
+            clip.write_bytes(b"fixture-video-bytes")
+            thumb = Path(tmp) / "thumb.jpg"
+            thumb.write_bytes(
+                (SAMPLE_FIXTURE_PATH.parent / "sample-thumb.jpg").read_bytes()
+            )
+            fixture = Path(tmp) / "fixture.json"
+            fixture.write_text(
+                json.dumps(
+                    [
+                        {
+                            "shortcode": "VIDFIX",
+                            "caption": self.CAPTION,
+                            "is_video": True,
+                            "video_path": "clip.mp4",
+                            "image_path": "thumb.jpg",
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            extractor = FakeFrameExtractor(frames=self.JPEG_FRAMES)
+            ai = FakeAI(
+                {
+                    "VIDFIX": AiResult(
+                        True, 0.9, "Frame video menunjukkan bahan.", "Nasi Lemak Fixture", ["main"], ["beras"]
+                    )
+                }
+            )
+            report = run_ingest(
+                settings,
+                fixture_path=fixture,
+                ai=ai,
+                frame_extractor=extractor,
+                now=NOW,
+                logger=null_logger(),
+            )
+            self.assertTrue(report.dry_run)
+            self.assertEqual(report.errors, [])
+            self.assertEqual(
+                extractor.calls,
+                [{"video_url": None, "video_path": str(clip.resolve())}],
+            )
+            self.assertEqual(ai.calls[0]["images"], self.JPEG_FRAMES)
+            self.assertEqual([recipe.id for recipe in report.candidates], ["VIDFIX"])
+            self.assertFalse(StateStore(settings.state_dir).path.exists())
 
 
 class EnrichPipelineTests(unittest.TestCase):

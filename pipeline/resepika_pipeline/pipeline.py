@@ -53,6 +53,11 @@ from .storage import (
     build_image_key,
     build_public_url,
 )
+from .video_frames import (
+    VideoFrameExtractor,
+    VideoFramesTransientError,
+    VideoFramesUnavailableError,
+)
 
 
 @dataclass
@@ -316,8 +321,10 @@ def _resolve_cached_ai(
     caption: str,
     category_definitions: list[dict[str, str]],
     logger: logging.Logger,
+    *,
+    frames_used: bool = False,
 ) -> Any | None:
-    cached = state.get_ai(shortcode, caption)
+    cached = state.get_ai(shortcode, caption, frames_used=frames_used)
     if cached is None:
         return None
     try:
@@ -337,6 +344,7 @@ def run_ingest(
     media: Any | None = None,
     publisher: ReviewPublisher | None = None,
     state_store: StateStore | None = None,
+    frame_extractor: Any | None = None,
     now: datetime | None = None,
     logger: logging.Logger | None = None,
 ) -> IngestReport:
@@ -351,6 +359,7 @@ def run_ingest(
             media=media,
             publisher=publisher,
             state_store=state_store,
+            frame_extractor=frame_extractor,
             now=now,
             logger=logger,
         )
@@ -365,6 +374,7 @@ def run_ingest(
             media=media,
             publisher=publisher,
             state_store=store,
+            frame_extractor=frame_extractor,
             now=now,
             logger=logger,
         )
@@ -380,6 +390,7 @@ def _run_ingest_inner(
     media: Any | None = None,
     publisher: ReviewPublisher | None = None,
     state_store: StateStore | None = None,
+    frame_extractor: Any | None = None,
     now: datetime | None = None,
     logger: logging.Logger | None = None,
 ) -> IngestReport:
@@ -418,6 +429,15 @@ def _run_ingest_inner(
         publisher=publisher,
         need_media=True,
     )
+    if frame_extractor is None:
+        frame_extractor = VideoFrameExtractor(
+            frame_count=settings.video_frame_count,
+            max_width=settings.video_frame_max_width,
+            max_video_bytes=settings.video_max_bytes,
+            download_timeout_seconds=settings.video_download_timeout_seconds,
+            ffmpeg_timeout_seconds=settings.video_ffmpeg_timeout_seconds,
+            logger=logger,
+        )
     _reconcile_closed_prs(
         state,
         publisher,
@@ -454,9 +474,64 @@ def _run_ingest_inner(
         handled.add(shortcode)
 
         digest = compute_caption_hash(caption)
-        ai_result = _resolve_cached_ai(
-            state, shortcode, caption, category_definitions, logger
+        images: list[bytes] = []
+        frames_used = False
+        has_video_source = bool(
+            post.is_video and (post.video_url or post.video_path)
         )
+        ai_result = None
+        if has_video_source:
+            # A vision cache hit avoids downloading/extracting the video again.
+            ai_result = _resolve_cached_ai(
+                state,
+                shortcode,
+                caption,
+                category_definitions,
+                logger,
+                frames_used=True,
+            )
+        if ai_result is None:
+            if has_video_source:
+                try:
+                    extracted = frame_extractor.extract(
+                        video_url=post.video_url,
+                        video_path=post.video_path,
+                    )
+                except VideoFramesTransientError as exc:
+                    message = f"{shortcode}: video download failed: {exc}"
+                    logger.error(message)
+                    report.errors.append(message)
+                    report.transient_errors.append(message)
+                    continue
+                except VideoFramesUnavailableError as exc:
+                    logger.warning(
+                        "%s: video frames unavailable, falling back to "
+                        "caption-only triage: %s",
+                        shortcode,
+                        exc,
+                    )
+                    extracted = []
+                images = [
+                    bytes(frame)
+                    for frame in extracted
+                    if isinstance(frame, (bytes, bytearray)) and frame
+                ]
+                frames_used = bool(images)
+            elif post.is_video:
+                logger.warning(
+                    "%s: video post has no video source; falling back to "
+                    "caption-only triage",
+                    shortcode,
+                )
+            if not frames_used:
+                ai_result = _resolve_cached_ai(
+                    state,
+                    shortcode,
+                    caption,
+                    category_definitions,
+                    logger,
+                    frames_used=False,
+                )
         if ai_result is None and post.ai_result is not None:
             try:
                 ai_result = validate_ai_result(post.ai_result, category_definitions)
@@ -467,14 +542,24 @@ def _run_ingest_inner(
                 continue
         if ai_result is None:
             try:
-                ai_result = ai_client.triage(caption, shortcode=shortcode)
+                ai_result = ai_client.triage(
+                    caption,
+                    shortcode=shortcode,
+                    images=images or None,
+                )
             except AIError as exc:
                 message = f"{shortcode}: AI triage failed: {exc}"
                 logger.error(message)
                 report.errors.append(message)
                 report.transient_errors.append(message)
                 continue
-            state.put_ai(shortcode, caption, ai_result.to_dict(), now=now_iso)
+            state.put_ai(
+                shortcode,
+                caption,
+                ai_result.to_dict(),
+                now=now_iso,
+                frames_used=frames_used,
+            )
             _save_live(state_store, state, dry_run)
 
         reject_reason = _rejection_reason(ai_result, settings)

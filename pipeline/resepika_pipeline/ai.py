@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import base64
 import http.client
 import json
 import math
@@ -280,6 +281,8 @@ Set "is_recipe" to true when the post is primarily about a dish or recipe: the d
 
 Set "is_recipe" to false when the post is not primarily about a dish or recipe, including product promotions, ads, giveaways, Shopee links, event or cooking class announcements, store/restaurant operations, personal updates/vlogs/greetings, jokes/reflections, travel recaps, and other non-recipe content. Non-recipe exclusions take priority even if a dish or ingredient is mentioned (for example, a cooking class ad or restaurant promo that names a dish is still not a recipe post).
 
+When video frames are attached, use both the caption and the video frames to decide. Recipe text, ingredients, and cooking steps often appear on screen or in the video even when the caption only teases the dish. Treat clearly legible recipe text, ingredients, or steps in the frames as recipe evidence and use them for title, meal_categories, and ingredients (a dish name or title shown in the frames can supply a title when the caption lacks one). However, the non-recipe exclusions above still take priority even if food or a dish appears in the frames (for example, a promo, event clip, or personal vlog showing food is still not a recipe post).
+
 Return ONLY one JSON object (no markdown, no extra text) with exactly these keys:
 - "is_recipe": boolean
 - "confidence": number from 0 to 1 reflecting confidence that the post is a recipe (high for confident recipe posts, low for non-recipes or uncertain cases)
@@ -307,6 +310,27 @@ def _user_prompt(
     lines.append("Caption:")
     lines.append(caption)
     return "\n".join(lines)
+
+
+def _user_content(
+    caption: str,
+    shortcode: str,
+    existing_title: str | None,
+    images: list[bytes] | None,
+) -> str | list[dict[str, Any]]:
+    text = _user_prompt(caption, shortcode, existing_title)
+    if not images:
+        return text
+    content: list[dict[str, Any]] = [{"type": "text", "text": text}]
+    for image in images:
+        encoded = base64.b64encode(bytes(image)).decode("ascii")
+        content.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:image/jpeg;base64,{encoded}"},
+            }
+        )
+    return content
 
 
 def _extract_message_content(response: Any) -> str:
@@ -434,10 +458,14 @@ class AIClient:
         *,
         shortcode: str = "",
         existing_title: str | None = None,
+        images: list[bytes] | None = None,
     ) -> AiResult:
         base_messages = [
             {"role": "system", "content": _system_prompt(self.category_definitions)},
-            {"role": "user", "content": _user_prompt(caption, shortcode, existing_title)},
+            {
+                "role": "user",
+                "content": _user_content(caption, shortcode, existing_title, images),
+            },
         ]
         last_error: AIResponseError | None = None
         last_content = ""
@@ -574,7 +602,10 @@ class HeuristicAI:
         *,
         shortcode: str = "",
         existing_title: str | None = None,
+        images: list[bytes] | None = None,
     ) -> AiResult:
+        # Offline preview heuristic intentionally ignores video frames.
+        del images
         text = f"{existing_title or ''} {caption}".lower()
         categories: list[str] = []
         for category_id, keywords in _KEYWORD_CATEGORIES:

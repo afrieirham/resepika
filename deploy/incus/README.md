@@ -43,9 +43,17 @@ storage volume is required; state lives on the container rootfs.
 incus exec resepika -- bash -lc '
   apt-get update &&
   apt-get install -y --no-install-recommends \
-    git python3 python3-venv python3-pip ca-certificates
+    git python3 python3-venv python3-pip ca-certificates ffmpeg
 '
 ```
+
+`ffmpeg` (which includes `ffprobe`) is required for video-frame vision triage:
+for video posts the pipeline temporarily downloads the video, extracts up to
+`VIDEO_FRAME_COUNT` (default 6) evenly spaced JPEG frames with `ffprobe`/`ffmpeg`
+and sends them with the caption to the multimodal AI endpoint. If `ffmpeg` is
+missing (or a video is unreadable/too short), the pipeline logs a warning and
+falls back to caption-only triage instead of failing the post. Verify with
+`incus exec resepika -- ffmpeg -version` and `ffprobe -version`.
 
 Outbound HTTPS is required to Instagram/CDN, the OpenCode Go AI endpoint, the
 R2/S3 endpoint, and `api.github.com`.
@@ -111,6 +119,12 @@ incus exec resepika -- chmod 600 /root/resepika/config/pipeline.env
   `R2_BUCKET`, `R2_REGION`, `PUBLIC_MEDIA_URL` (plus `S3_*` aliases). Make the
   bucket publicly readable on `PUBLIC_MEDIA_URL`; thumbnails are uploaded to
   the deterministic key `instagram/<shortcode>.jpg`.
+- **Video-frame triage**: `VIDEO_FRAME_COUNT=6` (max 8), `VIDEO_FRAME_MAX_WIDTH=768`
+  (px), `VIDEO_MAX_BYTES=157286400` (150 MiB cap on temporary video download),
+  `VIDEO_DOWNLOAD_TIMEOUT_SECONDS=30`, `VIDEO_FFMPEG_TIMEOUT_SECONDS=30`.
+  Downloaded videos and extracted frames live only in a temporary directory and
+  are deleted immediately; they are never uploaded to R2 or committed to the
+  repo. Frames are scaled JPEGs (~80 quality) capped at 2 MiB each.
 - **GitHub**: `GITHUB_TOKEN` (fine-grained token with **Contents: Read and
   write** and **Pull requests: Read and write**), `GITHUB_REPOSITORY`
   (`owner/repo`), `GITHUB_BASE_BRANCH=main`, `GITHUB_REVIEW_BRANCH_PREFIX=pipeline`.
@@ -223,11 +237,19 @@ and run `systemctl daemon-reload` if the symlinked unit files changed.
 ## 7. Review PR workflow (publication gate)
 
 1. The timer runs `resepika-pipeline ingest` as root. New image and video posts
-   (video posts use their cover/still image; video files are never downloaded)
    with captions that are not already in `data/recipes.json` and not recorded in
-   `/root/resepika/state/state.json` are sent to AI triage. An incremental
-   cursor in `/root/resepika/state/state.json` (`ingest_cursor`) scans newest-first
-   only until the last successful boundary (pinned posts, deleted boundaries and
+   `/root/resepika/state/state.json` are sent to AI triage. Video posts still use
+   their cover/still image for the card thumbnail, and their actual video
+   (`post.video_url`) is temporarily downloaded via a bounded HTTP stream (size
+   cap `VIDEO_MAX_BYTES`, timeout), sampled with `ffmpeg` into up to 6 evenly
+   spaced JPEG frames (10%–90% of duration, fewer for very short clips, max 768px
+   wide, ~80 quality), sent with the caption to multimodal AI triage, and deleted
+   immediately afterward (Instaloader keeps `download_videos=False`; videos are
+   never persisted in R2 or the repo). Missing/short/unreadable videos log a
+   warning and fall back to caption-only triage; transient video download errors
+   keep the post retryable and hold the cursor. An incremental cursor in
+   `/root/resepika/state/state.json` (`ingest_cursor`) scans newest-first only
+   until the last successful boundary (pinned posts, deleted boundaries and
    profile changes handled; first run scans full history; cursor advances after
    a scan with no transient errors, while deterministic bad-media posts are
    recorded rejected and transient errors retry from the previous boundary).
@@ -251,7 +273,9 @@ and run `systemctl daemon-reload` if the symlinked unit files changed.
 
 `enrich-existing` follows the same review gate for existing recipes, preserving
 any non-empty manual categories/ingredients/title and caching AI results by
-shortcode + caption hash.
+shortcode + caption hash (caption-only). Video ingest results use the same key
+with a `:frames` modality suffix; video bytes are not hashed, and a caption-only
+fallback cannot overwrite a vision-cached result.
 
 ## 8. Backup and troubleshooting
 
@@ -267,5 +291,10 @@ shortcode + caption hash.
 - If image optimization fails, verify Pillow is installed in
   `/root/resepika/repo/pipeline/.venv`
   (`/root/resepika/repo/pipeline/.venv/bin/pip install -r /root/resepika/repo/pipeline/requirements.txt`).
+- If logs say video frames are unavailable and triage falls back to caption-only,
+  verify `ffmpeg`/`ffprobe` are installed (`apt-get install -y ffmpeg`) and check
+  the warning for the specific video (missing URL, too large, short, or
+  unreadable); transient download failures are retried automatically on the next
+  run because they do not advance the cursor.
 - Never commit `/root/resepika/config/pipeline.env`, Instagram session files, or
   AI/R2/GitHub credentials; only `pipeline.env.example` belongs in the repository.

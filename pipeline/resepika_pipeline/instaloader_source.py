@@ -76,6 +76,21 @@ class RawPost:
     image_bytes: bytes | None = None
     ai_result: dict[str, Any] | None = None
     image_path: str | None = None
+    video_url: str | None = None
+    video_path: str | None = None
+
+
+def _video_url(post: Any, is_video: bool) -> str | None:
+    """Return the post's video URL for video posts, defensively."""
+    if not is_video:
+        return None
+    try:
+        url = getattr(post, "video_url", None)
+    except Exception:
+        return None
+    if isinstance(url, str) and url.strip():
+        return url.strip()
+    return None
 
 
 class PostSource(Protocol):
@@ -154,6 +169,16 @@ class FixtureSource:
                 image_path_value = str(path)
             elif isinstance(item.get("image_base64"), str):
                 image_bytes = base64.b64decode(item["image_base64"])
+            video_path_value = None
+            video_path = item.get("video_path")
+            if isinstance(video_path, str) and video_path:
+                path = Path(video_path)
+                if not path.is_absolute():
+                    path = self.fixture_path.parent / path
+                # Local fixture videos are read only by offline frame extraction;
+                # fixture ``video_url`` values are intentionally ignored so
+                # dry-run/fixture mode never downloads from the network.
+                video_path_value = str(path)
 
             ai_result = item.get("ai_result")
             yield RawPost(
@@ -165,6 +190,7 @@ class FixtureSource:
                 image_bytes=image_bytes,
                 ai_result=ai_result if isinstance(ai_result, dict) else None,
                 image_path=image_path_value,
+                video_path=video_path_value,
             )
 
     def fetch_image(self, post: RawPost) -> bytes | None:
@@ -448,6 +474,7 @@ class InstaloaderSource:
                     break
 
             image_url = _cover_image_url(post)
+            video_url = _video_url(post, is_video)
             if len(yielded_records) < CURSOR_FRONTIER_LIMIT:
                 yielded_records.append(record)
             yield RawPost(
@@ -456,6 +483,7 @@ class InstaloaderSource:
                 is_video=is_video,
                 date_utc=date_utc,
                 image_url=image_url,
+                video_url=video_url,
             )
 
         if not capped:

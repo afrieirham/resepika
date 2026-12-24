@@ -29,6 +29,11 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(settings.github_max_attempts, 3)
             self.assertEqual(settings.github_backoff_base, 0.5)
             self.assertEqual(settings.enrich_limit, 25)
+            self.assertEqual(settings.video_frame_count, 6)
+            self.assertEqual(settings.video_frame_max_width, 768)
+            self.assertEqual(settings.video_max_bytes, 150 * 1024 * 1024)
+            self.assertEqual(settings.video_download_timeout_seconds, 30.0)
+            self.assertEqual(settings.video_ffmpeg_timeout_seconds, 30.0)
 
     def test_env_overrides_and_s3_aliases(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -60,6 +65,11 @@ class ConfigTests(unittest.TestCase):
                 "GITHUB_MAX_ATTEMPTS": "4",
                 "GITHUB_BACKOFF_BASE_SECONDS": "0.25",
                 "ENRICH_LIMIT": "10",
+                "VIDEO_FRAME_COUNT": "4",
+                "VIDEO_FRAME_MAX_WIDTH": "512",
+                "VIDEO_MAX_BYTES": "5000000",
+                "VIDEO_DOWNLOAD_TIMEOUT_SECONDS": "12.5",
+                "VIDEO_FFMPEG_TIMEOUT_SECONDS": "8",
             }
             settings = Settings.from_env(env=env, repo_root=root)
             self.assertEqual(settings.state_dir, root / "var" / "state")
@@ -84,6 +94,11 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(settings.github_max_attempts, 4)
             self.assertEqual(settings.github_backoff_base, 0.25)
             self.assertEqual(settings.enrich_limit, 10)
+            self.assertEqual(settings.video_frame_count, 4)
+            self.assertEqual(settings.video_frame_max_width, 512)
+            self.assertEqual(settings.video_max_bytes, 5000000)
+            self.assertEqual(settings.video_download_timeout_seconds, 12.5)
+            self.assertEqual(settings.video_ffmpeg_timeout_seconds, 8.0)
             settings.require_live_config()
 
     def test_legacy_opencode_go_model_prefix_is_stripped_in_settings(self):
@@ -110,6 +125,13 @@ class ConfigTests(unittest.TestCase):
                 ("GITHUB_MAX_ATTEMPTS", "0"),
                 ("GITHUB_BACKOFF_BASE_SECONDS", "-1"),
                 ("ENRICH_LIMIT", "-5"),
+                ("VIDEO_FRAME_COUNT", "0"),
+                ("VIDEO_FRAME_COUNT", "9"),
+                ("VIDEO_FRAME_MAX_WIDTH", "0"),
+                ("VIDEO_FRAME_MAX_WIDTH", "4097"),
+                ("VIDEO_MAX_BYTES", "0"),
+                ("VIDEO_DOWNLOAD_TIMEOUT_SECONDS", "0"),
+                ("VIDEO_FFMPEG_TIMEOUT_SECONDS", "-1"),
             ]
             for name, value in invalid:
                 with self.subTest(name=name, value=value):
@@ -121,6 +143,8 @@ class ConfigTests(unittest.TestCase):
                     "THUMBNAIL_JPEG_QUALITY": "95",
                     "ENRICH_LIMIT": "0",
                     "IG_MAX_POSTS": "0",
+                    "VIDEO_FRAME_COUNT": "8",
+                    "VIDEO_FRAME_MAX_WIDTH": "1024",
                 },
                 repo_root=root,
             )
@@ -128,6 +152,8 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(valid.thumbnail_jpeg_quality, 95)
             self.assertEqual(valid.enrich_limit, 0)
             self.assertEqual(valid.ig_max_posts, 0)
+            self.assertEqual(valid.video_frame_count, 8)
+            self.assertEqual(valid.video_frame_max_width, 1024)
 
     def test_live_config_lists_missing_env(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -158,6 +184,9 @@ class DeploymentDefaultsTests(unittest.TestCase):
         self.assertIn("AI_MODEL=deepseek-v4.1-flash", example)
         self.assertNotIn("https://opencode.ai/go/v1", example)
         self.assertNotIn("opencode-go/deepseek", example)
+        self.assertIn("VIDEO_FRAME_COUNT=6", example)
+        self.assertIn("VIDEO_FRAME_MAX_WIDTH=768", example)
+        self.assertIn("VIDEO_MAX_BYTES=157286400", example)
 
     def test_docs_reference_go_endpoint_plain_model_and_session_header(self):
         for rel_path in ("README.md", "deploy/incus/README.md"):
@@ -168,6 +197,10 @@ class DeploymentDefaultsTests(unittest.TestCase):
                 self.assertIn("x-opencode-session", text)
                 self.assertNotIn("https://opencode.ai/go/v1", text)
                 self.assertNotIn("opencode-go/deepseek", text)
+                self.assertIn("ffmpeg", text)
+                self.assertIn("VIDEO_FRAME_COUNT", text)
+                self.assertIn("VIDEO_FRAME_MAX_WIDTH", text)
+                self.assertIn("VIDEO_MAX_BYTES", text)
 
 
 if __name__ == "__main__":

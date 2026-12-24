@@ -45,11 +45,25 @@ def normalize_public_media_url(value: str) -> str:
     if raw.startswith("//"):
         raw = f"https:{raw}"
     elif "://" not in raw:
+        prefix, separator, rest = raw.partition(":")
+        looks_like_scheme_without_slashes = (
+            bool(separator)
+            and bool(prefix)
+            and "." not in prefix
+            and prefix.lower() != "localhost"
+            and not rest.split("/", 1)[0].isdigit()
+        )
+        if looks_like_scheme_without_slashes:
+            raise ConfigError(
+                "PUBLIC_MEDIA_URL must include :// after the scheme or be a "
+                f"bare host, got {value!r}"
+            )
         raw = f"https://{raw}"
 
     try:
         parsed = urlsplit(raw)
         hostname = parsed.hostname
+        parsed.port
     except ValueError as exc:
         raise ConfigError(f"PUBLIC_MEDIA_URL is not a valid URL: {value!r}") from exc
 

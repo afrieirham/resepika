@@ -114,6 +114,8 @@ class ConfigTests(unittest.TestCase):
             ("https://cdn.example/media/", "https://cdn.example/media"),
             ("  storage.resepika.com/media///  ", "https://storage.resepika.com/media"),
             ("//storage.resepika.com/", "https://storage.resepika.com"),
+            ("storage.resepika.com:8080/", "https://storage.resepika.com:8080"),
+            ("localhost:8080/", "https://localhost:8080"),
         ]
         for raw, expected in cases:
             with self.subTest(raw=raw):
@@ -128,8 +130,14 @@ class ConfigTests(unittest.TestCase):
             "",
             "   ",
             "http://storage.resepika.com",
+            "https:storage.resepika.com",
             "ftp://storage.resepika.com",
+            "ftp:storage.resepika.com",
+            "mailto:media@storage.resepika.com",
             "https://",
+            "https://storage.resepika.com:abc",
+            "storage.resepika.com:abc",
+            "https://[bad",
             "https://user:pass@storage.resepika.com",
             "https://storage.resepika.com/?token=1",
             "https://storage.resepika.com/#frag",
@@ -139,12 +147,9 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(invalid=raw):
                 with self.assertRaises(ConfigError):
                     normalize_public_media_url(raw)
-        for raw in (
-            "http://storage.resepika.com",
-            "ftp://storage.resepika.com",
-            "https://",
-            "https://storage.resepika.com/?token=1",
-        ):
+        for raw in invalid:
+            if not raw.strip():
+                continue
             with self.subTest(env_invalid=raw):
                 with tempfile.TemporaryDirectory() as tmp:
                     with self.assertRaises(ConfigError):

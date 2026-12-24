@@ -8,9 +8,9 @@ import urllib.error
 from pathlib import Path
 from unittest import mock
 
+from resepika_pipeline.config import MAX_VIDEO_FRAME_COUNT
 from resepika_pipeline.video_frames import (
     MAX_FRAME_BYTES,
-    MAX_VIDEO_FRAME_COUNT,
     VideoFrameExtractor,
     VideoFramesTransientError,
     VideoFramesUnavailableError,
@@ -226,7 +226,7 @@ class ExtractionCommandTests(unittest.TestCase):
         runner = RecordingRunner([FakeCompleted(stdout=b"10.0\n")])
         with mock.patch(
             "resepika_pipeline.video_frames.time.monotonic",
-            side_effect=[0.0, 6.0],
+            side_effect=[0.0, 0.0, 6.0],
         ):
             with self.assertRaises(VideoFramesUnavailableError):
                 extract_frames_from_file(

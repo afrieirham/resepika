@@ -13,7 +13,7 @@ from .ai import (
     HeuristicAI,
     validate_ai_result,
 )
-from .config import ConfigError, Settings
+from .config import ConfigError, MAX_VIDEO_FRAME_COUNT, Settings
 from .github_pr import (
     GitHubClient,
     NoReviewChangesError,
@@ -54,8 +54,8 @@ from .storage import (
     build_public_url,
 )
 from .video_frames import (
+    JPEG_MAGIC,
     MAX_FRAME_BYTES,
-    MAX_VIDEO_FRAME_COUNT,
     VideoFrameExtractor,
     VideoFramesTransientError,
     VideoFramesUnavailableError,
@@ -377,20 +377,21 @@ def _collect_video_frames(
     max_frames = min(max(1, settings.video_frame_count), MAX_VIDEO_FRAME_COUNT)
     images: list[bytes] = []
     dropped = 0
-    for frame in extracted:
+    for index, frame in enumerate(extracted):
         if len(images) >= max_frames:
+            dropped += len(extracted) - index
             break
         if not isinstance(frame, (bytes, bytearray)) or not frame:
             dropped += 1
             continue
         raw = bytes(frame)
-        if len(raw) > MAX_FRAME_BYTES or not raw.startswith(b"\xff\xd8"):
+        if len(raw) > MAX_FRAME_BYTES or not raw.startswith(JPEG_MAGIC):
             dropped += 1
             continue
         images.append(raw)
     if dropped:
         logger.warning(
-            "%s: dropped %d unusable/oversized video frame(s)",
+            "%s: dropped %d unusable/oversized/capped video frame(s)",
             shortcode,
             dropped,
         )
@@ -412,7 +413,7 @@ def run_ingest(
     media: Any | None = None,
     publisher: ReviewPublisher | None = None,
     state_store: StateStore | None = None,
-    frame_extractor: Any | None = None,
+    frame_extractor: VideoFrameExtractor | None = None,
     now: datetime | None = None,
     logger: logging.Logger | None = None,
 ) -> IngestReport:
@@ -458,7 +459,7 @@ def _run_ingest_inner(
     media: Any | None = None,
     publisher: ReviewPublisher | None = None,
     state_store: StateStore | None = None,
-    frame_extractor: Any | None = None,
+    frame_extractor: VideoFrameExtractor | None = None,
     now: datetime | None = None,
     logger: logging.Logger | None = None,
 ) -> IngestReport:

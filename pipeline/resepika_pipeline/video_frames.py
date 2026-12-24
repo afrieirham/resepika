@@ -12,17 +12,11 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
-from .config import (
-    DEFAULT_VIDEO_DOWNLOAD_TIMEOUT_SECONDS,
-    DEFAULT_VIDEO_FFMPEG_TIMEOUT_SECONDS,
-    DEFAULT_VIDEO_FRAME_COUNT,
-    DEFAULT_VIDEO_FRAME_MAX_WIDTH,
-    DEFAULT_VIDEO_MAX_BYTES,
-    MAX_VIDEO_FRAME_COUNT,
-)
+from .config import MAX_VIDEO_FRAME_COUNT
 from .http_utils import BROWSER_USER_AGENT, iter_bounded
 
 
+JPEG_MAGIC = b"\xff\xd8"
 MAX_FRAME_BYTES = 2 * 1024 * 1024
 MIN_FRAME_INTERVAL_SECONDS = 0.5
 FRAME_START_RATIO = 0.1
@@ -211,8 +205,13 @@ def extract_frames_from_file(
     """
     log = logger or logging.getLogger("resepika_pipeline.video_frames")
     deadline = time.monotonic() + timeout_seconds
+    probe_remaining = deadline - time.monotonic()
+    if probe_remaining <= 0:
+        raise VideoFramesUnavailableError(
+            f"video frame extraction timed out after {timeout_seconds:g}s"
+        )
     duration = probe_duration(
-        video_path, timeout_seconds=timeout_seconds, runner=runner
+        video_path, timeout_seconds=probe_remaining, runner=runner
     )
     timestamps = frame_timestamps(duration, frame_count)
 
@@ -254,7 +253,7 @@ def extract_frames_from_file(
                 _snippet(completed.stderr) or f"exit {completed.returncode}",
             )
             continue
-        if not data.startswith(b"\xff\xd8"):
+        if not data.startswith(JPEG_MAGIC):
             log.warning(
                 "ffmpeg frame at %.3fs of %s was not a JPEG; skipping",
                 timestamp,

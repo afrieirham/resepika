@@ -1363,7 +1363,7 @@ class VideoFrameTriageTests(unittest.TestCase):
                 [b"\xff\xd8frame1", b"\xff\xd8frame2", b"\xff\xd8frame3"],
             )
             self.assertTrue(
-                any("dropped 2" in line for line in logs.output), logs.output
+                any("dropped 3" in line for line in logs.output), logs.output
             )
 
     def test_fixture_video_path_is_extracted_offline_and_sent_to_ai(self):

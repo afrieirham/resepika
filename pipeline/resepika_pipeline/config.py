@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -283,14 +284,16 @@ class Settings:
             (
                 "VIDEO_DOWNLOAD_TIMEOUT_SECONDS",
                 self.video_download_timeout_seconds,
-                self.video_download_timeout_seconds > 0,
-                "> 0",
+                math.isfinite(self.video_download_timeout_seconds)
+                and self.video_download_timeout_seconds > 0,
+                "a finite number > 0",
             ),
             (
                 "VIDEO_FFMPEG_TIMEOUT_SECONDS",
                 self.video_ffmpeg_timeout_seconds,
-                self.video_ffmpeg_timeout_seconds > 0,
-                "> 0",
+                math.isfinite(self.video_ffmpeg_timeout_seconds)
+                and self.video_ffmpeg_timeout_seconds > 0,
+                "a finite number > 0",
             ),
             (
                 "GITHUB_MAX_ATTEMPTS",

@@ -90,9 +90,10 @@ compatible chat completions endpoint:
 ```
 
 For video posts, the pipeline temporarily downloads the actual video into a
-temp directory (bounded HTTP stream with a wall-clock deadline;
-`VIDEO_MAX_BYTES` default 150 MiB, `VIDEO_DOWNLOAD_TIMEOUT_SECONDS` default 30)
-and extracts up to `VIDEO_FRAME_COUNT` (default 6, capped at 8) evenly spaced
+temp directory (bounded HTTP stream with socket timeout and a wall-clock
+deadline checked between chunks; `VIDEO_MAX_BYTES` default 150 MiB,
+`VIDEO_DOWNLOAD_TIMEOUT_SECONDS` default 30, so slow-trickle streams abort at
+worst one socket read timeout past the deadline) and extracts up to `VIDEO_FRAME_COUNT` (default 6, capped at 8) evenly spaced
 JPEG frames from 10% to 90% of the duration with `ffprobe` + `ffmpeg`
 (`VIDEO_FRAME_MAX_WIDTH` default 768px, ~80 JPEG quality, fewer frames for very
 short clips, each frame capped at 2 MiB, total extraction budget

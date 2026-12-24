@@ -131,7 +131,9 @@ class ConfigTests(unittest.TestCase):
                 ("VIDEO_FRAME_MAX_WIDTH", "4097"),
                 ("VIDEO_MAX_BYTES", "0"),
                 ("VIDEO_DOWNLOAD_TIMEOUT_SECONDS", "0"),
+                ("VIDEO_DOWNLOAD_TIMEOUT_SECONDS", "inf"),
                 ("VIDEO_FFMPEG_TIMEOUT_SECONDS", "-1"),
+                ("VIDEO_FFMPEG_TIMEOUT_SECONDS", "nan"),
             ]
             for name, value in invalid:
                 with self.subTest(name=name, value=value):

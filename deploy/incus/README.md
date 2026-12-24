@@ -121,9 +121,10 @@ incus exec resepika -- chmod 600 /root/resepika/config/pipeline.env
   the deterministic key `instagram/<shortcode>.jpg`.
 - **Video-frame triage**: `VIDEO_FRAME_COUNT=6` (max 8), `VIDEO_FRAME_MAX_WIDTH=768`
   (px), `VIDEO_MAX_BYTES=157286400` (150 MiB cap on temporary video download),
-  `VIDEO_DOWNLOAD_TIMEOUT_SECONDS=30` (wall-clock deadline for each temp
-  download, in addition to socket timeout), `VIDEO_FFMPEG_TIMEOUT_SECONDS=30`
-  (total budget for `ffprobe` + all extracted frames for one video).
+  `VIDEO_DOWNLOAD_TIMEOUT_SECONDS=30` (socket timeout plus wall-clock deadline
+  checked between streamed chunks; a slow-trickle stream aborts at worst one
+  socket read timeout late), `VIDEO_FFMPEG_TIMEOUT_SECONDS=30` (total budget
+  for `ffprobe` + all extracted frames for one video).
   Downloaded videos and extracted frames live only in a temporary directory and
   are deleted immediately; they are never uploaded to R2 or committed to the
   repo. Frames are scaled JPEGs (~80 quality) capped at 2 MiB each.
@@ -232,9 +233,12 @@ and run `systemctl daemon-reload` if the symlinked unit files changed.
 
 > The first live run with no cursor scans the full feed history and may take
 > longer than a normal incremental run; the unit currently has
-> `TimeoutStartSec=900`. For a large initial backlog, raise that timeout or
-> run the first backfill manually with a suitable `IG_MAX_POSTS`/`--max-posts`
-> limit, then unset/raise the cap for a complete scan.
+> `TimeoutStartSec=900`. Each video post can add up to roughly
+> `VIDEO_DOWNLOAD_TIMEOUT_SECONDS + VIDEO_FFMPEG_TIMEOUT_SECONDS` (~60s with
+> defaults) before AI triage, so a modest video backfill can exceed 900s. For a
+> large initial backlog, raise `TimeoutStartSec` in the service unit or run the
+> first backfill manually with a suitable `IG_MAX_POSTS`/`--max-posts` limit,
+> then unset/raise the cap for a complete scan.
 
 ## 7. Review PR workflow (publication gate)
 

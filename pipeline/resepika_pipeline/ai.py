@@ -287,9 +287,9 @@ Return ONLY one JSON object (no markdown, no extra text) with exactly these keys
 - "is_recipe": boolean
 - "confidence": number from 0 to 1 reflecting confidence that the post is a recipe (high for confident recipe posts, low for non-recipes or uncertain cases)
 - "reason": short explanation (one sentence)
-- "title": concise dish/recipe title derived from the caption; use the dish name if given, or a concise title from the recipe/recipe-video announcement if no dish name is given; required when is_recipe is true, otherwise empty string
+- "title": concise dish/recipe title derived from the caption and/or attached video frames; use the dish name if given, or a concise title from the recipe/recipe-video announcement if no dish name is given; required when is_recipe is true, otherwise empty string
 - "meal_categories": array using ONLY ids from the allowed list below when identifiable from the dish/recipe (0 or more, no duplicates)
-- "ingredients": array of ingredient strings from the caption when present; empty array when the caption lists none or when is_recipe is false
+- "ingredients": array of ingredient strings from the caption and/or attached video frames when present; empty array when the caption lists none and no ingredients are legible in the frames or when is_recipe is false
 
 Allowed meal_categories ids:
 {category_lines}

@@ -5,25 +5,30 @@ import logging
 import math
 import subprocess
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
+from .config import (
+    DEFAULT_VIDEO_DOWNLOAD_TIMEOUT_SECONDS,
+    DEFAULT_VIDEO_FFMPEG_TIMEOUT_SECONDS,
+    DEFAULT_VIDEO_FRAME_COUNT,
+    DEFAULT_VIDEO_FRAME_MAX_WIDTH,
+    DEFAULT_VIDEO_MAX_BYTES,
+    MAX_VIDEO_FRAME_COUNT,
+)
+from .http_utils import BROWSER_USER_AGENT, iter_bounded
 
-DEFAULT_VIDEO_FRAME_COUNT = 6
-DEFAULT_VIDEO_FRAME_MAX_WIDTH = 768
-DEFAULT_VIDEO_MAX_BYTES = 150 * 1024 * 1024
-DEFAULT_VIDEO_DOWNLOAD_TIMEOUT_SECONDS = 30.0
-DEFAULT_VIDEO_FFMPEG_TIMEOUT_SECONDS = 30.0
 
-MAX_VIDEO_FRAME_COUNT = 8
 MAX_FRAME_BYTES = 2 * 1024 * 1024
 MIN_FRAME_INTERVAL_SECONDS = 0.5
 FRAME_START_RATIO = 0.1
 FRAME_END_RATIO = 0.9
-_FFMPEG_JPEG_QSCALE = 4
+# ffmpeg mjpeg qscale runs 2 (best) to 31 (worst); 5 is roughly JPEG ~80.
+_FFMPEG_JPEG_QSCALE = 5
 _DOWNLOAD_CHUNK_SIZE = 64 * 1024
 _STDERR_SNIPPET = 200
 
@@ -205,6 +210,7 @@ def extract_frames_from_file(
     extraction still works.
     """
     log = logger or logging.getLogger("resepika_pipeline.video_frames")
+    deadline = time.monotonic() + timeout_seconds
     duration = probe_duration(
         video_path, timeout_seconds=timeout_seconds, runner=runner
     )
@@ -212,11 +218,18 @@ def extract_frames_from_file(
 
     frames: list[bytes] = []
     for timestamp in timestamps:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            log.warning(
+                "Video frame extraction budget exceeded for %s; stopping early",
+                video_path,
+            )
+            break
         command = build_ffmpeg_frame_command(video_path, timestamp, max_width)
         try:
             completed = _run_command(
                 command,
-                timeout_seconds=timeout_seconds,
+                timeout_seconds=remaining,
                 runner=runner,
                 tool="ffmpeg",
             )
@@ -289,13 +302,11 @@ def download_video(
     request = urllib.request.Request(
         url,
         headers={
-            "User-Agent": (
-                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
-            ),
+            "User-Agent": BROWSER_USER_AGENT,
             "Accept": "video/mp4,video/*;q=0.9,*/*;q=0.5",
         },
     )
+    deadline = time.monotonic() + timeout_seconds
     try:
         with opener(request, timeout=timeout_seconds) as response:
             headers = getattr(response, "headers", None)
@@ -329,16 +340,19 @@ def download_video(
 
             total = 0
             with destination.open("wb") as handle:
-                while True:
-                    chunk = response.read(_DOWNLOAD_CHUNK_SIZE)
-                    if not chunk:
-                        break
-                    total += len(chunk)
-                    if total > max_bytes:
-                        raise VideoFramesUnavailableError(
-                            f"video download exceeded cap of {max_bytes} bytes"
-                        )
-                    handle.write(chunk)
+                try:
+                    for chunk in iter_bounded(
+                        response, max_bytes, _DOWNLOAD_CHUNK_SIZE
+                    ):
+                        if time.monotonic() > deadline:
+                            raise VideoFramesTransientError(
+                                f"video download exceeded timeout of "
+                                f"{timeout_seconds:g}s"
+                            )
+                        total += len(chunk)
+                        handle.write(chunk)
+                except ValueError as exc:
+                    raise VideoFramesUnavailableError(str(exc)) from exc
             if total == 0:
                 raise VideoFramesUnavailableError("video download was empty")
     except VideoFramesError:

@@ -54,6 +54,8 @@ from .storage import (
     build_public_url,
 )
 from .video_frames import (
+    MAX_FRAME_BYTES,
+    MAX_VIDEO_FRAME_COUNT,
     VideoFrameExtractor,
     VideoFramesTransientError,
     VideoFramesUnavailableError,
@@ -334,6 +336,72 @@ def _resolve_cached_ai(
         return None
 
 
+def _collect_video_frames(
+    post: RawPost,
+    shortcode: str,
+    settings: Settings,
+    frame_extractor: Any,
+    logger: logging.Logger,
+) -> tuple[list[bytes], str | None]:
+    """Return ``(images, transient_error)`` for a video post.
+
+    Unavailable/short/unreadable videos and invalid frames are logged as
+    warnings and return an empty list (caption-only fallback). Transient
+    download failures return an error message so the caller can keep the post
+    retryable. Frame count/size/JPEG-magic caps are re-enforced at this
+    boundary even if the extractor misbehaves.
+    """
+    if not post.is_video:
+        return [], None
+    if not (post.video_url or post.video_path):
+        logger.warning(
+            "%s: video post has no video source; falling back to caption-only triage",
+            shortcode,
+        )
+        return [], None
+    try:
+        extracted = frame_extractor.extract(
+            video_url=post.video_url,
+            video_path=post.video_path,
+        )
+    except VideoFramesTransientError as exc:
+        return [], f"{shortcode}: video download failed: {exc}"
+    except VideoFramesUnavailableError as exc:
+        logger.warning(
+            "%s: video frames unavailable, falling back to caption-only triage: %s",
+            shortcode,
+            exc,
+        )
+        return [], None
+
+    max_frames = min(max(1, settings.video_frame_count), MAX_VIDEO_FRAME_COUNT)
+    images: list[bytes] = []
+    dropped = 0
+    for frame in extracted:
+        if len(images) >= max_frames:
+            break
+        if not isinstance(frame, (bytes, bytearray)) or not frame:
+            dropped += 1
+            continue
+        raw = bytes(frame)
+        if len(raw) > MAX_FRAME_BYTES or not raw.startswith(b"\xff\xd8"):
+            dropped += 1
+            continue
+        images.append(raw)
+    if dropped:
+        logger.warning(
+            "%s: dropped %d unusable/oversized video frame(s)",
+            shortcode,
+            dropped,
+        )
+    if not images:
+        logger.warning(
+            "%s: no usable video frames extracted, falling back to caption-only triage",
+            shortcode,
+        )
+    return images, None
+
+
 def run_ingest(
     settings: Settings,
     *,
@@ -491,38 +559,16 @@ def _run_ingest_inner(
                 frames_used=True,
             )
         if ai_result is None:
-            if has_video_source:
-                try:
-                    extracted = frame_extractor.extract(
-                        video_url=post.video_url,
-                        video_path=post.video_path,
-                    )
-                except VideoFramesTransientError as exc:
-                    message = f"{shortcode}: video download failed: {exc}"
-                    logger.error(message)
-                    report.errors.append(message)
-                    report.transient_errors.append(message)
-                    continue
-                except VideoFramesUnavailableError as exc:
-                    logger.warning(
-                        "%s: video frames unavailable, falling back to "
-                        "caption-only triage: %s",
-                        shortcode,
-                        exc,
-                    )
-                    extracted = []
-                images = [
-                    bytes(frame)
-                    for frame in extracted
-                    if isinstance(frame, (bytes, bytearray)) and frame
-                ]
-                frames_used = bool(images)
-            elif post.is_video:
-                logger.warning(
-                    "%s: video post has no video source; falling back to "
-                    "caption-only triage",
-                    shortcode,
+            if post.is_video:
+                images, transient_message = _collect_video_frames(
+                    post, shortcode, settings, frame_extractor, logger
                 )
+                if transient_message is not None:
+                    logger.error(transient_message)
+                    report.errors.append(transient_message)
+                    report.transient_errors.append(transient_message)
+                    continue
+                frames_used = bool(images)
             if not frames_used:
                 ai_result = _resolve_cached_ai(
                     state,

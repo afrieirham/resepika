@@ -1,6 +1,5 @@
 import http.client
 import io
-import logging
 import shutil
 import subprocess
 import tempfile
@@ -21,12 +20,12 @@ from resepika_pipeline.video_frames import (
     probe_duration,
 )
 
+from _support import null_logger
 
-def null_logger(name="tests.video_frames"):
-    logger = logging.getLogger(name)
-    logger.addHandler(logging.NullHandler())
-    logger.propagate = False
-    return logger
+try:
+    from PIL import Image
+except ImportError:  # pragma: no cover
+    Image = None
 
 
 JPEG_A = b"\xff\xd8\xff\xe0frame-a"
@@ -130,7 +129,8 @@ class ExtractionCommandTests(unittest.TestCase):
         probe_cmd, probe_kwargs = runner.calls[0]
         self.assertEqual(probe_cmd[0], "ffprobe")
         self.assertIn("/tmp/clip.mp4", probe_cmd)
-        self.assertEqual(probe_kwargs["timeout"], 5)
+        self.assertLessEqual(probe_kwargs["timeout"], 5)
+        self.assertGreater(probe_kwargs["timeout"], 0)
         self.assertTrue(probe_kwargs["capture_output"])
         for expected_ts, (cmd, kwargs) in zip(
             ["0.200", "1.800"], runner.calls[1:], strict=True
@@ -143,10 +143,11 @@ class ExtractionCommandTests(unittest.TestCase):
             vf = cmd[cmd.index("-vf") + 1]
             self.assertIn("640", vf)
             self.assertIn("iw", vf)
-            self.assertEqual(cmd[cmd.index("-q:v") + 1], "4")
+            self.assertEqual(cmd[cmd.index("-q:v") + 1], "5")
             self.assertEqual(cmd[-1], "pipe:1")
             self.assertIn("image2pipe", cmd)
-            self.assertEqual(kwargs["timeout"], 5)
+            self.assertLessEqual(kwargs["timeout"], 5)
+            self.assertGreater(kwargs["timeout"], 0)
 
     def test_failed_frame_is_skipped_but_other_frames_kept(self):
         runner = RecordingRunner(
@@ -220,6 +221,23 @@ class ExtractionCommandTests(unittest.TestCase):
             logger=null_logger(),
         )
         self.assertEqual(frames, [JPEG_A])
+
+    def test_extraction_respects_overall_time_budget(self):
+        runner = RecordingRunner([FakeCompleted(stdout=b"10.0\n")])
+        with mock.patch(
+            "resepika_pipeline.video_frames.time.monotonic",
+            side_effect=[0.0, 6.0],
+        ):
+            with self.assertRaises(VideoFramesUnavailableError):
+                extract_frames_from_file(
+                    Path("/tmp/clip.mp4"),
+                    frame_count=6,
+                    max_width=640,
+                    timeout_seconds=5,
+                    runner=runner,
+                    logger=null_logger(),
+                )
+        self.assertEqual(len(runner.calls), 1)  # probe only, no ffmpeg frames
 
     def test_probe_timeout_or_ffmpeg_timeout_is_unavailable(self):
         runner = RecordingRunner([subprocess.TimeoutExpired(["ffprobe"], 5)])
@@ -335,6 +353,25 @@ class DownloadVideoTests(unittest.TestCase):
                             opener=lambda request, timeout, response=response: response,
                             logger=null_logger(),
                         )
+
+    def test_download_enforces_wall_clock_deadline_against_slow_trickle(self):
+        response = FakeDownloadResponse(chunks=[b"a", b"b", b"c"])
+        with tempfile.TemporaryDirectory() as tmp:
+            destination = Path(tmp) / "video.mp4"
+            with mock.patch(
+                "resepika_pipeline.video_frames.time.monotonic",
+                side_effect=[0.0, 31.0],
+            ):
+                with self.assertRaises(VideoFramesTransientError):
+                    download_video(
+                        "https://cdn.test/clip.mp4",
+                        destination,
+                        max_bytes=100,
+                        timeout_seconds=30,
+                        opener=lambda request, timeout: response,
+                        logger=null_logger(),
+                    )
+            self.assertFalse(destination.exists())
 
     def test_http_404_is_unavailable_but_5xx_and_network_errors_are_transient(self):
         for code, expected in (
@@ -490,6 +527,7 @@ class VideoFrameExtractorTests(unittest.TestCase):
     "ffmpeg/ffprobe not installed",
 )
 class RealFfmpegIntegrationTests(unittest.TestCase):
+    @unittest.skipIf(Image is None, "Pillow not installed")
     def test_generates_and_extracts_scaled_jpeg_frames(self):
         with tempfile.TemporaryDirectory() as tmp:
             video = Path(tmp) / "clip.mp4"
@@ -525,8 +563,6 @@ class RealFfmpegIntegrationTests(unittest.TestCase):
             for frame in frames:
                 self.assertTrue(frame.startswith(b"\xff\xd8"))
                 self.assertLessEqual(len(frame), MAX_FRAME_BYTES)
-                from PIL import Image
-
                 with Image.open(io.BytesIO(frame)) as image:
                     self.assertEqual(image.format, "JPEG")
                     self.assertLessEqual(image.width, 320)

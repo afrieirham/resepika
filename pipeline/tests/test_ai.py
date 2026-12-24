@@ -514,6 +514,13 @@ class AIClientTests(unittest.TestCase):
         self.assertIn("recipe text, ingredients, and cooking steps often appear", system_prompt)
         self.assertIn("use them for title, meal_categories, and ingredients", system_prompt)
         self.assertIn("still not a recipe post", system_prompt)
+        self.assertIn(
+            "derived from the caption and/or attached video frames", system_prompt
+        )
+        self.assertIn(
+            "from the caption and/or attached video frames", system_prompt
+        )
+        self.assertIn("no ingredients are legible in the frames", system_prompt)
 
     def test_retries_invalid_json_with_repair_prompt_and_backoff(self):
         responses = [

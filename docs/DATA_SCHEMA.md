@@ -90,15 +90,18 @@ compatible chat completions endpoint:
 ```
 
 For video posts, the pipeline temporarily downloads the actual video into a
-temp directory (bounded HTTP stream; `VIDEO_MAX_BYTES` default 150 MiB,
-`VIDEO_DOWNLOAD_TIMEOUT_SECONDS` default 30) and extracts up to
-`VIDEO_FRAME_COUNT` (default 6, capped at 8) evenly spaced JPEG frames from 10%
-to 90% of the duration with `ffprobe` + `ffmpeg` (`VIDEO_FRAME_MAX_WIDTH`
-default 768px, ~80 JPEG quality, fewer frames for very short clips, each frame
-capped at 2 MiB). The OpenAI-compatible user message becomes multimodal content:
-a text part with the full caption/shortcode/context plus `image_url` parts using
-`data:image/jpeg;base64,...` data URLs. Temp video/frame files are deleted
-immediately and videos are never uploaded to R2 or committed to the repo.
+temp directory (bounded HTTP stream with a wall-clock deadline;
+`VIDEO_MAX_BYTES` default 150 MiB, `VIDEO_DOWNLOAD_TIMEOUT_SECONDS` default 30)
+and extracts up to `VIDEO_FRAME_COUNT` (default 6, capped at 8) evenly spaced
+JPEG frames from 10% to 90% of the duration with `ffprobe` + `ffmpeg`
+(`VIDEO_FRAME_MAX_WIDTH` default 768px, ~80 JPEG quality, fewer frames for very
+short clips, each frame capped at 2 MiB, total extraction budget
+`VIDEO_FFMPEG_TIMEOUT_SECONDS` default 30s). The OpenAI-compatible user message
+becomes multimodal content: a text part with the full caption/shortcode/context
+plus `image_url` parts using `data:image/jpeg;base64,...` data URLs. Temp
+video/frame files are deleted immediately and videos are never uploaded to R2 or
+committed to the repo. Frame count/size/JPEG-magic caps are re-enforced in the
+pipeline before calling AI.
 Missing/short/unreadable videos or absent `ffmpeg` log a warning and fall back
 to caption-only triage. Transient video download failures (network errors,
 HTTP 429/5xx/403, timeouts) are treated as transient pipeline errors: the post

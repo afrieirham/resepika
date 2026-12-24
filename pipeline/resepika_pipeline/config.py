@@ -6,14 +6,6 @@ from pathlib import Path
 from typing import Mapping
 
 from .models import normalize_model_id
-from .video_frames import (
-    DEFAULT_VIDEO_DOWNLOAD_TIMEOUT_SECONDS,
-    DEFAULT_VIDEO_FFMPEG_TIMEOUT_SECONDS,
-    DEFAULT_VIDEO_FRAME_COUNT,
-    DEFAULT_VIDEO_FRAME_MAX_WIDTH,
-    DEFAULT_VIDEO_MAX_BYTES,
-    MAX_VIDEO_FRAME_COUNT,
-)
 
 
 DEFAULT_AI_BASE_URL = "https://opencode.ai/inference/go/v1"
@@ -22,6 +14,12 @@ DEFAULT_PUBLIC_MEDIA_URL = "https://storage.resepika.com"
 DEFAULT_IG_PROFILE = "khairulaming"
 DEFAULT_GITHUB_REPOSITORY = "afrieirham/resepika"
 DEFAULT_GITHUB_API_URL = "https://api.github.com"
+DEFAULT_VIDEO_FRAME_COUNT = 6
+DEFAULT_VIDEO_FRAME_MAX_WIDTH = 768
+DEFAULT_VIDEO_MAX_BYTES = 150 * 1024 * 1024
+DEFAULT_VIDEO_DOWNLOAD_TIMEOUT_SECONDS = 30.0
+DEFAULT_VIDEO_FFMPEG_TIMEOUT_SECONDS = 30.0
+MAX_VIDEO_FRAME_COUNT = 8
 
 
 class ConfigError(RuntimeError):

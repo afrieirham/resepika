@@ -18,6 +18,7 @@ from resepika_pipeline.pipeline import run_enrich_existing, run_ingest
 from resepika_pipeline.state import PipelineState, StateStore
 from resepika_pipeline.storage import ImageDependencyError
 from resepika_pipeline.video_frames import (
+    MAX_FRAME_BYTES,
     VideoFramesTransientError,
     VideoFramesUnavailableError,
 )
@@ -1311,6 +1312,58 @@ class VideoFrameTriageTests(unittest.TestCase):
             self.assertEqual(ai_retry.calls[0]["images"], self.JPEG_FRAMES)
             self.assertEqual(
                 state_store.load().ingest_cursor["boundary_shortcode"], "VIDTRANS"
+            )
+
+    def test_pipeline_enforces_frame_count_size_and_jpeg_caps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, _ = make_repo_settings(
+                Path(tmp),
+                [make_recipe("OLD1")],
+                env_extra={"VIDEO_FRAME_COUNT": "3"},
+            )
+            post = RawPost(
+                "VIDCAP",
+                self.CAPTION,
+                is_video=True,
+                image_bytes=b"video-cover",
+                video_url="https://cdn.test/video.mp4",
+            )
+            oversized = b"\xff\xd8" + b"x" * MAX_FRAME_BYTES
+            frames = [
+                b"\xff\xd8frame1",
+                b"not-a-jpeg",
+                oversized,
+                b"\xff\xd8frame2",
+                b"\xff\xd8frame3",
+                b"\xff\xd8frame4-extra",
+            ]
+            ai = FakeAI(
+                {
+                    "VIDCAP": AiResult(
+                        True, 0.9, "ok", "Nasi Lemak Caps", ["main"], []
+                    )
+                }
+            )
+            logger = null_logger("tests.pipeline.framecaps")
+            with self.assertLogs(logger, level="WARNING") as logs:
+                report = run_ingest(
+                    settings,
+                    source=FakeSource([post]),
+                    ai=ai,
+                    media=FakeMedia(),
+                    publisher=FakePublisher(),
+                    state_store=StateStore(settings.state_dir),
+                    frame_extractor=FakeFrameExtractor(frames=frames),
+                    now=NOW,
+                    logger=logger,
+                )
+            self.assertEqual(report.errors, [])
+            self.assertEqual(
+                ai.calls[0]["images"],
+                [b"\xff\xd8frame1", b"\xff\xd8frame2", b"\xff\xd8frame3"],
+            )
+            self.assertTrue(
+                any("dropped 2" in line for line in logs.output), logs.output
             )
 
     def test_fixture_video_path_is_extracted_offline_and_sent_to_ai(self):

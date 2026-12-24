@@ -121,7 +121,9 @@ incus exec resepika -- chmod 600 /root/resepika/config/pipeline.env
   the deterministic key `instagram/<shortcode>.jpg`.
 - **Video-frame triage**: `VIDEO_FRAME_COUNT=6` (max 8), `VIDEO_FRAME_MAX_WIDTH=768`
   (px), `VIDEO_MAX_BYTES=157286400` (150 MiB cap on temporary video download),
-  `VIDEO_DOWNLOAD_TIMEOUT_SECONDS=30`, `VIDEO_FFMPEG_TIMEOUT_SECONDS=30`.
+  `VIDEO_DOWNLOAD_TIMEOUT_SECONDS=30` (wall-clock deadline for each temp
+  download, in addition to socket timeout), `VIDEO_FFMPEG_TIMEOUT_SECONDS=30`
+  (total budget for `ffprobe` + all extracted frames for one video).
   Downloaded videos and extracted frames live only in a temporary directory and
   are deleted immediately; they are never uploaded to R2 or committed to the
   repo. Frames are scaled JPEGs (~80 quality) capped at 2 MiB each.
@@ -241,7 +243,8 @@ and run `systemctl daemon-reload` if the symlinked unit files changed.
    `/root/resepika/state/state.json` are sent to AI triage. Video posts still use
    their cover/still image for the card thumbnail, and their actual video
    (`post.video_url`) is temporarily downloaded via a bounded HTTP stream (size
-   cap `VIDEO_MAX_BYTES`, timeout), sampled with `ffmpeg` into up to 6 evenly
+   cap `VIDEO_MAX_BYTES`, wall-clock deadline `VIDEO_DOWNLOAD_TIMEOUT_SECONDS`),
+   sampled with `ffmpeg` into up to 6 evenly
    spaced JPEG frames (10%–90% of duration, fewer for very short clips, max 768px
    wide, ~80 quality), sent with the caption to multimodal AI triage, and deleted
    immediately afterward (Instaloader keeps `download_videos=False`; videos are
